@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-obsidian: #0a0a0c;
+  --color-charcoal: #141418;
+  --color-charcoal-light: #1c1c22;
+  --color-gold: #d4af37;
+  --color-gold-light: #f0d78c;
+  --color-gold-muted: #9e812b;
+  --color-ivory: #f5f2eb;
+  --color-slate-muted: #9ca3af;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #0a0a0c;
+    color: #f5f2eb;
+    scroll-behavior: smooth;
+  }
+
+  /* Custom subtle scrollbar */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0a0a0c;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #27272e;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #d4af37;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+}
+
+.gold-border-subtle {
+  border: 1px solid rgba(212, 175, 55, 0.22);
+}
+
+.gold-border-strong {
+  border: 1px solid rgba(212, 175, 55, 0.55);
+}
+
+.luxury-card {
+  background: #141418;
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  box-shadow: 0 20px 50px -15px rgba(0, 0, 0, 0.7);
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}
