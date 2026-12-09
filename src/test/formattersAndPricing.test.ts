@@ -7,21 +7,22 @@ import {
   calculateTicketTotal,
   formatINR,
 } from '../lib/formatters';
+import { resolveApiBaseUrl } from '../lib/api';
 import { extractQrToken, generateQrDataUrl } from '../lib/pdf/qrHelper';
 
 describe('Pricing, Formatting & Token Helpers', () => {
-  it('calculates ticket totals accurately at ₹1,559 per person', () => {
-    expect(TICKET_PRICE_INR).toBe(1559);
-    expect(calculateTicketTotal(1)).toBe(1559);
-    expect(calculateTicketTotal(2)).toBe(3118);
-    expect(calculateTicketTotal(3)).toBe(4677);
-    expect(calculateTicketTotal(4)).toBe(6236);
+  it('calculates ticket totals accurately at ₹1,549 per person', () => {
+    expect(TICKET_PRICE_INR).toBe(1549);
+    expect(calculateTicketTotal(1)).toBe(1549);
+    expect(calculateTicketTotal(2)).toBe(3098);
+    expect(calculateTicketTotal(3)).toBe(4647);
+    expect(calculateTicketTotal(4)).toBe(6196);
     expect(calculateTicketTotal(0)).toBe(0);
   });
 
   it('formats INR currency properly', () => {
-    expect(formatINR(1559)).toContain('1,559');
-    expect(formatINR(3118)).toContain('3,118');
+    expect(formatINR(1549)).toContain('1,549');
+    expect(formatINR(3098)).toContain('3,098');
   });
 
   it('builds shareable ticket URL and WhatsApp link without exposing PII in token', () => {
@@ -31,29 +32,41 @@ describe('Pricing, Formatting & Token Helpers', () => {
 
     const wa = buildWhatsAppShareUrl({
       customerName: 'Ramesh Rao',
-      ticketNumber: 'FLV-D-2026-0001',
+      ticketNumber: 'FLV-0100',
       ticketUrl: url,
     });
     expect(wa).toMatch(/^https:\/\/wa\.me\/\?text=/);
-    expect(decodeURIComponent(wa)).toContain('FLV-D-2026-0001');
+    expect(decodeURIComponent(wa)).toContain('FLV-0100');
   });
 
   it('builds valid UPI deep link', () => {
     const link = buildUpiDeepLink({
       upiId: 'flavours@upi',
       merchantName: 'Flavours Restaurant',
-      amountInr: 3118,
-      bookingReference: 'FMN-2026-01001',
+      amountInr: 3098,
+      bookingReference: 'FMN-0100',
     });
     expect(link).toContain('upi://pay?');
-    expect(link).toContain('am=3118');
+    expect(link).toContain('am=3098');
     expect(link).toContain('cu=INR');
   });
 
   it('extracts QR verification token from raw token or full ticket URL', () => {
     const token = 'deadbeef1234567890abcdef1234567890abcdef12345678';
     expect(extractQrToken(token)).toBe(token);
-    expect(extractQrToken(`https://flavours.vercel.app/ticket/${token}`)).toBe(token);
+    expect(extractQrToken(`https://flavours-musical-night-2026.pages.dev/ticket/${token}`)).toBe(token);
+  });
+
+  it('resolves production API URL cleanly for Cloudflare Pages and Render', () => {
+    expect(resolveApiBaseUrl('https://flavours-api.onrender.com/', false)).toBe(
+      'https://flavours-api.onrender.com/api'
+    );
+    expect(resolveApiBaseUrl('https://flavours-api.onrender.com/api/', false)).toBe(
+      'https://flavours-api.onrender.com/api'
+    );
+    expect(resolveApiBaseUrl('https://flavours-api.onrender.com/api', true)).toBe(
+      'http://localhost:5000/api'
+    );
   });
 
   it('generates PNG QR data URL for non-guessable token', async () => {

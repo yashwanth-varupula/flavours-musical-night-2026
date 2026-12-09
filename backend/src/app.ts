@@ -1,8 +1,9 @@
 import cors from 'cors';
 import express, { type Request } from 'express';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
 import { env } from './config/env.js';
-import { errorHandler } from './middleware/errorHandler.js';
+import { errorHandler, HttpError } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimiter.js';
 import authRoutes from './routes/authRoutes.js';
 import bookingRoutes from './routes/bookingRoutes.js';
@@ -21,18 +22,31 @@ export function createApp() {
   app.set('trust proxy', 1);
   app.use(helmet());
 
-  const allowedOrigins = env.frontendUrl
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const isOriginAllowed = (origin: string): boolean => {
+    const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+    const allowedOrigins = env.frontendUrl
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
+      return true;
+    }
+
+    return allowedOrigins.some((pattern) => {
+      if (!pattern.includes('*')) return false;
+      const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[a-zA-Z0-9-]+');
+      return new RegExp(`^${escaped}$`).test(normalizedOrigin);
+    });
+  };
 
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        if (!origin || isOriginAllowed(origin)) {
           callback(null, true);
         } else {
-          callback(new Error(`Origin ${origin} not allowed by CORS`));
+          callback(new HttpError(403, `Origin ${origin} not allowed by CORS`));
         }
       },
       credentials: true,
@@ -51,7 +65,28 @@ export function createApp() {
   app.use('/api', apiLimiter);
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'flavours-musical-night-2026-api' });
+    const dbConnected = mongoose.connection.readyState === 1;
+    const razorpayMode = !env.razorpayKeyId
+      ? 'UNCONFIGURED'
+      : env.razorpayKeyId.startsWith('rzp_test_')
+        ? 'TEST'
+        : env.razorpayAllowLive
+          ? 'LIVE'
+          : 'BLOCKED_LIVE';
+    const smtpConfigured = Boolean(env.smtpHost && env.smtpUser && env.smtpPass);
+
+    res.status(dbConnected ? 200 : 503).json({
+      ok: dbConnected,
+      status: dbConnected ? 'healthy' : 'degraded',
+      service: 'flavours-musical-night-2026-api',
+      environment: env.nodeEnv,
+      checks: {
+        database: dbConnected ? 'connected' : 'disconnected',
+        razorpay_mode: razorpayMode,
+        smtp_configured: smtpConfigured,
+      },
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.use('/api/auth', authRoutes);

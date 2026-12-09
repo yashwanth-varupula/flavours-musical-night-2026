@@ -1,11 +1,17 @@
 import { HttpError } from '../middleware/errorHandler.js';
+import { AuditLog } from '../models/AuditLog.js';
 import { Booking } from '../models/Booking.js';
-import { nextSequence } from '../models/Counter.js';
 import { Customer } from '../models/Customer.js';
 import { Event } from '../models/Event.js';
 import { Payment, type PaymentMethod } from '../models/Payment.js';
 import { Ticket } from '../models/Ticket.js';
 import { generateSecureToken, normalizeMobile } from '../utils/crypto.js';
+import { allocateBookingReference, normalizeGuestNames } from '../utils/numbering.js';
+import {
+  assertCapacityAvailable,
+  expireStaleOnlineBookings,
+  withEventLock,
+} from './capacityService.js';
 
 export async function createPublicBooking(input: {
   eventId: string;
@@ -13,7 +19,9 @@ export async function createPublicBooking(input: {
   mobile: string;
   email?: string | null;
   quantity: number;
+  guestNames?: string[] | null;
   paymentMethod: PaymentMethod;
+  preferredSubMethod?: string | null;
   transactionReference?: string | null;
   idempotencyKey?: string | null;
 }) {
@@ -27,17 +35,24 @@ export async function createPublicBooking(input: {
     throw new HttpError(400, 'Please enter a valid 10-digit mobile number.');
   }
 
+  const cleanEmail = input.email?.trim().toLowerCase() ?? '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    throw new HttpError(400, 'Please enter a valid email address.');
+  }
+
   if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 50) {
     throw new HttpError(400, 'Ticket quantity must be between 1 and 50.');
   }
 
-  if (!['UPI', 'RAZORPAY', 'CASH'].includes(input.paymentMethod)) {
+  const normalizedGuestNames = normalizeGuestNames(trimmedName, input.quantity, input.guestNames);
+
+  if (!['UPI', 'RAZORPAY', 'CASH', 'PAY_AT_RESTAURANT'].includes(input.paymentMethod)) {
     throw new HttpError(400, 'Unsupported public payment method.');
   }
 
   const idempKey = input.idempotencyKey?.trim() || generateSecureToken(16);
 
-  // Idempotency replay check
+  // Fast idempotency replay check before locking
   const existingPayment = await Payment.findOne({ idempotencyKey: idempKey });
   if (existingPayment) {
     const existingBooking = await Booking.findById(existingPayment.bookingId);
@@ -47,6 +62,8 @@ export async function createPublicBooking(input: {
         bookingReference: existingBooking.bookingReference,
         publicAccessToken: existingBooking.publicAccessToken,
         paymentId: existingPayment._id.toString(),
+        ticketType: existingBooking.ticketType,
+        paymentMethod: existingPayment.paymentMethod,
         unitPriceInr: existingBooking.unitPriceInr,
         quantity: existingBooking.quantity,
         totalAmountInr: existingBooking.totalAmountInr,
@@ -63,96 +80,183 @@ export async function createPublicBooking(input: {
     throw new HttpError(409, 'Ticket bookings are currently closed.');
   }
 
-  // Check digital capacity
-  const digitalAgg = await Booking.aggregate<{ total: number }>([
-    {
-      $match: {
-        eventId: event._id,
-        ticketType: 'DIGITAL',
-        status: { $in: ['CONFIRMED', 'PENDING_PAYMENT'] },
+  const isPayAtRestaurant =
+    input.paymentMethod === 'CASH' || input.paymentMethod === 'PAY_AT_RESTAURANT';
+  const normalizedMethod: PaymentMethod = isPayAtRestaurant
+    ? 'PAY_AT_RESTAURANT'
+    : input.paymentMethod;
+  const ticketType = isPayAtRestaurant ? ('PHYSICAL' as const) : ('DIGITAL' as const);
+
+  return withEventLock(event._id.toString(), async () => {
+    await expireStaleOnlineBookings(event._id.toString());
+
+    // Re-check idempotency inside lock
+    const lockedReplayPay = await Payment.findOne({ idempotencyKey: idempKey });
+    if (lockedReplayPay) {
+      const replayBooking = await Booking.findById(lockedReplayPay.bookingId);
+      if (replayBooking) {
+        return {
+          bookingId: replayBooking._id.toString(),
+          bookingReference: replayBooking.bookingReference,
+          publicAccessToken: replayBooking.publicAccessToken,
+          paymentId: lockedReplayPay._id.toString(),
+          ticketType: replayBooking.ticketType,
+          paymentMethod: lockedReplayPay.paymentMethod,
+          unitPriceInr: replayBooking.unitPriceInr,
+          quantity: replayBooking.quantity,
+          totalAmountInr: replayBooking.totalAmountInr,
+          idempotentReplay: true,
+        };
+      }
+    }
+
+    // Upsert customer by normalized mobile
+    const customer = await Customer.findOneAndUpdate(
+      { mobileNormalized: mobileNorm },
+      {
+        $set: {
+          fullName: trimmedName,
+          mobile: input.mobile.trim(),
+          email: cleanEmail,
+        },
+        $setOnInsert: { mobileNormalized: mobileNorm },
       },
-    },
-    { $group: { _id: null, total: { $sum: '$quantity' } } },
-  ]);
-  const digitalReserved = digitalAgg[0]?.total ?? 0;
+      { upsert: true, new: true }
+    );
 
-  if (
-    event.digitalTicketCapacity > 0 &&
-    digitalReserved + input.quantity > event.digitalTicketCapacity
-  ) {
-    throw new HttpError(409, 'Insufficient digital ticket capacity remaining.');
-  }
+    // Prevent duplicate active pending reservation on accidental double-submit / page refresh
+    const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000);
+    const duplicatePending = await Booking.findOne({
+      eventId: event._id,
+      customerId: customer._id,
+      source: 'ONLINE',
+      ticketType,
+      quantity: input.quantity,
+      status: 'PENDING_PAYMENT',
+      createdAt: { $gte: tenMinsAgo },
+      $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+    }).sort({ createdAt: -1 });
 
-  // Upsert customer by normalized mobile
-  const cleanEmail = input.email?.trim() ? input.email.trim().toLowerCase() : null;
-  const customer = await Customer.findOneAndUpdate(
-    { mobileNormalized: mobileNorm },
-    {
-      $set: {
-        fullName: trimmedName,
-        mobile: input.mobile.trim(),
-        ...(cleanEmail ? { email: cleanEmail } : {}),
+    if (duplicatePending) {
+      const dupPay = await Payment.findOne({ bookingId: duplicatePending._id }).sort({
+        createdAt: -1,
+      });
+      if (dupPay && dupPay.paymentMethod === normalizedMethod) {
+        return {
+          bookingId: duplicatePending._id.toString(),
+          bookingReference: duplicatePending.bookingReference,
+          publicAccessToken: duplicatePending.publicAccessToken,
+          paymentId: dupPay._id.toString(),
+          ticketType: duplicatePending.ticketType,
+          paymentMethod: dupPay.paymentMethod,
+          unitPriceInr: duplicatePending.unitPriceInr,
+          quantity: duplicatePending.quantity,
+          totalAmountInr: duplicatePending.totalAmountInr,
+          idempotentReplay: true,
+        };
+      }
+    }
+
+    // Enforce independent physical/digital allocation + optional overall capacity atomically
+    await assertCapacityAvailable(event, ticketType, input.quantity);
+
+    const bookingReference = await allocateBookingReference(ticketType);
+    const publicAccessToken = generateSecureToken(24);
+    const totalAmountInr = input.quantity * event.ticketPriceInr;
+    const expiresAt = isPayAtRestaurant ? null : new Date(Date.now() + 15 * 60 * 1000);
+
+    const booking = await Booking.create({
+      bookingReference,
+      publicAccessToken,
+      eventId: event._id,
+      customerId: customer._id,
+      customerEmail: cleanEmail,
+      source: 'ONLINE',
+      ticketType,
+      quantity: input.quantity,
+      guestNames: normalizedGuestNames,
+      unitPriceInr: event.ticketPriceInr,
+      totalAmountInr,
+      status: 'PENDING_PAYMENT',
+      paymentStatus: 'PENDING',
+      emailDeliveryStatus: 'PENDING',
+      expiresAt,
+      notes: isPayAtRestaurant
+        ? 'Website Pay-at-Restaurant reservation (physical passes assigned upon payment)'
+        : null,
+    });
+
+    const payment = await Payment.create({
+      bookingId: booking._id,
+      idempotencyKey: idempKey,
+      paymentMethod: normalizedMethod,
+      paymentSubMethod: input.preferredSubMethod?.trim() || null,
+      amountInr: totalAmountInr,
+      currency: 'INR',
+      status: 'PENDING',
+      transactionReference: input.transactionReference?.trim() || null,
+    });
+
+    await AuditLog.create({
+      action: isPayAtRestaurant ? 'CREATE_PAY_AT_RESTAURANT_RESERVATION' : 'CREATE_ONLINE_BOOKING',
+      entityType: 'bookings',
+      entityId: booking._id.toString(),
+      metadata: {
+        bookingReference,
+        ticketType,
+        paymentMethod: normalizedMethod,
+        quantity: input.quantity,
+        amountInr: totalAmountInr,
       },
-      $setOnInsert: { mobileNormalized: mobileNorm },
-    },
-    { upsert: true, new: true }
-  );
+    });
 
-  const seqNum = await nextSequence('booking_ref', 1001);
-  const bookingReference = `FMN-2026-${String(seqNum).padStart(5, '0')}`;
-  const publicAccessToken = generateSecureToken(24);
-  const totalAmountInr = input.quantity * event.ticketPriceInr;
-
-  const booking = await Booking.create({
-    bookingReference,
-    publicAccessToken,
-    eventId: event._id,
-    customerId: customer._id,
-    source: 'ONLINE',
-    ticketType: 'DIGITAL',
-    quantity: input.quantity,
-    unitPriceInr: event.ticketPriceInr,
-    totalAmountInr,
-    status: 'PENDING_PAYMENT',
-    paymentStatus: 'PENDING',
+    return {
+      bookingId: booking._id.toString(),
+      bookingReference,
+      publicAccessToken,
+      paymentId: payment._id.toString(),
+      ticketType,
+      paymentMethod: normalizedMethod,
+      unitPriceInr: event.ticketPriceInr,
+      quantity: input.quantity,
+      totalAmountInr,
+      idempotentReplay: false,
+    };
   });
-
-  const payment = await Payment.create({
-    bookingId: booking._id,
-    idempotencyKey: idempKey,
-    paymentMethod: input.paymentMethod,
-    amountInr: totalAmountInr,
-    currency: 'INR',
-    status: 'PENDING',
-    transactionReference: input.transactionReference?.trim() || null,
-  });
-
-  return {
-    bookingId: booking._id.toString(),
-    bookingReference,
-    publicAccessToken,
-    paymentId: payment._id.toString(),
-    unitPriceInr: event.ticketPriceInr,
-    quantity: input.quantity,
-    totalAmountInr,
-    idempotentReplay: false,
-  };
 }
 
 export async function getPublicBookingByToken(bookingReference: string, accessToken: string) {
   const booking = await Booking.findOne({
     bookingReference: bookingReference.trim(),
     publicAccessToken: accessToken.trim(),
-  }).lean();
+  });
 
   if (!booking) return null;
 
+  // Lazily expire stale online booking if TTL elapsed
+  if (
+    booking.status === 'PENDING_PAYMENT' &&
+    booking.expiresAt &&
+    booking.expiresAt <= new Date()
+  ) {
+    booking.status = 'EXPIRED';
+    booking.paymentStatus = 'CANCELLED';
+    booking.cancelledAt = new Date();
+    await booking.save();
+    await Payment.updateMany(
+      { bookingId: booking._id, status: 'PENDING' },
+      { $set: { status: 'CANCELLED', cancelledAt: new Date() } }
+    );
+  }
+
+  const bookingLean = booking.toObject();
+
   const [customer, event, payment, tickets] = await Promise.all([
-    Customer.findById(booking.customerId).lean(),
-    Event.findById(booking.eventId).lean(),
-    Payment.findOne({ bookingId: booking._id }).sort({ createdAt: -1 }).lean(),
+    Customer.findById(bookingLean.customerId).lean(),
+    Event.findById(bookingLean.eventId).lean(),
+    Payment.findOne({ bookingId: bookingLean._id }).sort({ createdAt: -1 }).lean(),
     Ticket.find({
-      bookingId: booking._id,
+      bookingId: bookingLean._id,
       status: { $in: ['ACTIVE', 'CHECKED_IN'] },
     })
       .sort({ ticketNumber: 1 })
@@ -163,19 +267,25 @@ export async function getPublicBookingByToken(bookingReference: string, accessTo
 
   return {
     booking: {
-      id: booking._id.toString(),
-      booking_reference: booking.bookingReference,
-      quantity: booking.quantity,
-      unit_price_inr: booking.unitPriceInr,
-      total_amount_inr: booking.totalAmountInr,
-      status: booking.status,
-      payment_status: booking.paymentStatus,
-      ticket_type: booking.ticketType,
-      created_at: booking.createdAt.toISOString(),
-      confirmed_at: booking.confirmedAt ? booking.confirmedAt.toISOString() : null,
+      id: bookingLean._id.toString(),
+      booking_reference: bookingLean.bookingReference,
+      source: bookingLean.source,
+      quantity: bookingLean.quantity,
+      guest_names: bookingLean.guestNames ?? [],
+      unit_price_inr: bookingLean.unitPriceInr,
+      total_amount_inr: bookingLean.totalAmountInr,
+      status: bookingLean.status,
+      payment_status: bookingLean.paymentStatus,
+      ticket_type: bookingLean.ticketType,
+      expires_at: bookingLean.expiresAt ? bookingLean.expiresAt.toISOString() : null,
+      created_at: bookingLean.createdAt.toISOString(),
+      confirmed_at: bookingLean.confirmedAt ? bookingLean.confirmedAt.toISOString() : null,
       customer_name: customer.fullName,
       customer_mobile: customer.mobile,
-      customer_email: customer.email,
+      customer_email: bookingLean.customerEmail ?? customer.email,
+      email_delivery_status: bookingLean.emailDeliveryStatus ?? 'PENDING',
+      email_sent_at: bookingLean.emailSentAt ? bookingLean.emailSentAt.toISOString() : null,
+      email_error: bookingLean.emailError ?? null,
       restaurant_name: event.restaurantName,
       event_title: event.eventTitle,
       event_date: event.eventDate,
@@ -188,18 +298,28 @@ export async function getPublicBookingByToken(bookingReference: string, accessTo
       upi_id: event.upiId,
       upi_merchant_name: event.upiMerchantName,
       payment_id: payment ? payment._id.toString() : null,
+      receipt_number: payment ? payment.receiptNumber : null,
       payment_method: payment ? payment.paymentMethod : null,
+      payment_sub_method: payment ? payment.paymentSubMethod : null,
+      payment_instrument_summary: payment ? payment.paymentInstrumentSummary : null,
       transaction_reference: payment ? payment.transactionReference : null,
+      razorpay_order_id: payment ? payment.razorpayOrderId : null,
+      razorpay_payment_id: payment ? payment.razorpayPaymentId : null,
+      verified_at: payment?.verifiedAt ? payment.verifiedAt.toISOString() : null,
+      failure_description: payment ? payment.failureDescription || payment.rejectionReason : null,
       payment_record_status: payment ? payment.status : null,
     },
     tickets: tickets.map((t) => ({
       id: t._id.toString(),
       ticket_number: t.ticketNumber,
       ticket_kind: t.ticketKind,
+      guest_name: t.guestName ?? customer.fullName,
       qr_token: t.qrToken,
       unit_price_inr: t.unitPriceInr,
       status: t.status,
       admitted_count: t.admittedCount,
+      handed_over: Boolean(t.handedOver),
+      handed_over_at: t.handedOverAt ? t.handedOverAt.toISOString() : null,
       issued_at: t.issuedAt ? t.issuedAt.toISOString() : null,
     })),
   };
@@ -230,7 +350,8 @@ export async function getPublicTicketByQrToken(qrToken: string) {
     booking_reference: booking?.bookingReference ?? null,
     booking_quantity: booking?.quantity ?? 1,
     payment_status: booking?.paymentStatus ?? null,
-    customer_name: customer?.fullName ?? null,
+    customer_name: ticket.guestName ?? customer?.fullName ?? null,
+    guest_name: ticket.guestName ?? customer?.fullName ?? null,
     restaurant_name: event.restaurantName,
     event_title: event.eventTitle,
     event_date: event.eventDate,

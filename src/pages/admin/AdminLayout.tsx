@@ -3,15 +3,9 @@ import { NavLink, Outlet, Link } from 'react-router-dom';
 import {
   LayoutDashboard,
   CalendarCheck,
-  Users,
-  Layers,
-  Ticket,
+  PhoneCall,
   IndianRupee,
-  QrCode,
-  DoorOpen,
-  BarChart3,
-  Settings,
-  UserCog,
+  Ticket,
   LogOut,
   Menu,
   X,
@@ -29,17 +23,11 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/admin', label: 'Overview', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'MANAGER'], end: true },
-  { to: '/admin/bookings', label: 'Bookings', icon: CalendarCheck, roles: ['SUPER_ADMIN', 'MANAGER'] },
-  { to: '/admin/customers', label: 'Customers', icon: Users, roles: ['SUPER_ADMIN', 'MANAGER'] },
-  { to: '/admin/inventory', label: 'Physical Inventory', icon: Layers, roles: ['SUPER_ADMIN', 'MANAGER'] },
-  { to: '/admin/digital-tickets', label: 'Digital Tickets', icon: Ticket, roles: ['SUPER_ADMIN', 'MANAGER'] },
-  { to: '/admin/payments', label: 'Payment Management', icon: IndianRupee, roles: ['SUPER_ADMIN', 'MANAGER'] },
-  { to: '/admin/scanner', label: 'QR Scanner', icon: QrCode, roles: ['SUPER_ADMIN', 'MANAGER', 'ENTRY_STAFF'] },
-  { to: '/admin/entry', label: 'Entry Management', icon: DoorOpen, roles: ['SUPER_ADMIN', 'MANAGER', 'ENTRY_STAFF'] },
-  { to: '/admin/reports', label: 'Reports', icon: BarChart3, roles: ['SUPER_ADMIN', 'MANAGER'] },
-  { to: '/admin/settings', label: 'Event Settings', icon: Settings, roles: ['SUPER_ADMIN'] },
-  { to: '/admin/staff', label: 'Staff & Roles', icon: UserCog, roles: ['SUPER_ADMIN'] },
+  { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'MANAGER'], end: true },
+  { to: '/admin/bookings', label: 'All Bookings', icon: CalendarCheck, roles: ['SUPER_ADMIN', 'MANAGER'] },
+  { to: '/admin/add-booking', label: 'Add Booking', icon: PhoneCall, roles: ['SUPER_ADMIN', 'MANAGER'] },
+  { to: '/admin/payments', label: 'Payments', icon: IndianRupee, roles: ['SUPER_ADMIN', 'MANAGER'] },
+  { to: '/admin/tickets', label: 'Tickets', icon: Ticket, roles: ['SUPER_ADMIN', 'MANAGER', 'ENTRY_STAFF'] },
 ];
 
 export function AdminLayout() {
@@ -51,7 +39,7 @@ export function AdminLayout() {
   );
 
   const renderLinks = (onClick?: () => void) => (
-    <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto">
+    <nav className="flex-1 space-y-1.5 px-3 py-5 overflow-y-auto">
       {visibleItems.map((item) => {
         const Icon = item.icon;
         return (
@@ -61,14 +49,14 @@ export function AdminLayout() {
             end={item.end}
             onClick={onClick}
             className={({ isActive }) =>
-              `flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-xs font-medium tracking-wide transition-colors ${
+              `flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold transition-colors ${
                 isActive
                   ? 'bg-[#D4AF37]/15 text-[#F0D78C] border border-[#D4AF37]/40'
                   : 'text-neutral-400 hover:bg-[#1C1C22] hover:text-white border border-transparent'
               }`
             }
           >
-            <Icon className="h-4 w-4 shrink-0" />
+            <Icon className="h-5 w-5 shrink-0" />
             <span>{item.label}</span>
           </NavLink>
         );
@@ -81,11 +69,11 @@ export function AdminLayout() {
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col border-r border-[#D4AF37]/20 bg-[#101013]">
         <div className="border-b border-neutral-800 px-5 py-5">
-          <p className="text-[10px] font-semibold tracking-[0.22em] text-[#D4AF37] uppercase">
+          <p className="text-[11px] font-semibold tracking-[0.22em] text-[#D4AF37] uppercase">
             Flavours Restaurant
           </p>
-          <p className="mt-1 font-display text-lg font-bold text-white">Musical Night 2026</p>
-          <p className="mt-1 text-[11px] text-neutral-400">
+          <p className="mt-1 font-display text-lg font-bold text-white">Staff Portal</p>
+          <p className="mt-1 text-xs text-neutral-400">
             {staff?.profile?.full_name ?? 'Staff'} •{' '}
             <span className="text-[#D4AF37]">{staff?.role_id.replace('_', ' ')}</span>
           </p>
@@ -96,15 +84,15 @@ export function AdminLayout() {
         <div className="border-t border-neutral-800 p-4 space-y-2">
           <Link
             to="/"
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-neutral-400 hover:bg-[#1C1C22] hover:text-white"
+            className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs text-neutral-400 hover:bg-[#1C1C22] hover:text-white"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            View Public Website
+            Public Website
           </Link>
           <button
             type="button"
             onClick={signOut}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-rose-300 hover:bg-rose-950/30"
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-xs text-rose-300 hover:bg-rose-950/30"
           >
             <LogOut className="h-3.5 w-3.5" />
             Sign Out
@@ -120,9 +108,9 @@ export function AdminLayout() {
               type="button"
               aria-label="Open menu"
               onClick={() => setSidebarOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#D4AF37]/30 bg-[#141418] text-[#D4AF37]"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#D4AF37]/30 bg-[#141418] text-[#D4AF37]"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-5 w-5" />
             </button>
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-widest text-[#D4AF37]">
@@ -136,7 +124,7 @@ export function AdminLayout() {
           <button
             type="button"
             onClick={signOut}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 px-3 py-1.5 text-xs text-rose-300"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-800 px-3 py-2 text-xs text-rose-300"
           >
             <LogOut className="h-3.5 w-3.5" />
             Exit
@@ -149,7 +137,7 @@ export function AdminLayout() {
               className="fixed inset-0 bg-black/70"
               onClick={() => setSidebarOpen(false)}
             />
-            <div className="relative flex w-68 flex-col bg-[#101013] border-r border-[#D4AF37]/25 z-10">
+            <div className="relative flex w-72 flex-col bg-[#101013] border-r border-[#D4AF37]/25 z-10">
               <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-4">
                 <div>
                   <p className="text-xs font-bold text-[#D4AF37]">FLAVOURS 2026</p>

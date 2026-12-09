@@ -22,9 +22,10 @@ export const DEFAULT_EVENT_SEED = {
   district: 'Krishna District',
   state: 'Andhra Pradesh',
   country: 'India',
-  ticketPriceInr: 1559,
-  physicalTicketQuota: 200,
-  digitalTicketCapacity: 500,
+  ticketPriceInr: 1549,
+  physicalTicketQuota: 99,
+  digitalTicketCapacity: 151,
+  overallCapacity: null as number | null,
   foodMenu: [
     {
       category: 'Welcome Refreshments',
@@ -88,7 +89,7 @@ export const DEFAULT_EVENT_SEED = {
   ],
   faq: [
     {
-      q: 'What is included in the ₹1,559 ticket?',
+      q: 'What is included in the ₹1,549 ticket?',
       a: "Full access to the New Year's Eve Musical Night live performance, welcome mocktail, unlimited gala buffet dinner, desserts, and midnight celebration.",
     },
     {
@@ -97,7 +98,7 @@ export const DEFAULT_EVENT_SEED = {
     },
     {
       q: 'Can I buy physical printed tickets at Flavours Restaurant?',
-      a: 'Yes! 200 limited-edition physical tickets (FLV-2026-0001 to FLV-2026-0200) are available at the Flavours Restaurant counter in Gudivada.',
+      a: 'Yes! Limited-edition physical tickets (FLV-0001 to FLV-0099) are available at the Flavours Restaurant counter in Gudivada, or via Pay at Restaurant reservations.',
     },
     {
       q: 'If I book 4 tickets, do all 4 guests have to enter at the exact same time?',
@@ -153,20 +154,31 @@ export async function seedInitialSuperAdmin(params: {
 }
 
 /**
- * Inspects and reconciles the 200 physical tickets (FLV-2026-0001 to FLV-2026-0200).
- * Never duplicates existing tickets and never alters SOLD/PRINTED/DAMAGED/CANCELLED states.
+ * Inspects and reconciles physical tickets up to quota (FLV-P-0001..FLV-P-<quota>).
+ * Never duplicates existing tickets and never alters SOLD/PRINTED/DAMAGED/CANCELLED/ARCHIVED states.
  */
-export async function reconcilePhysicalInventory(eventId: Types.ObjectId, unitPriceInr: number) {
-  const existing = await Ticket.find({ eventId, ticketKind: 'PHYSICAL' })
+export async function reconcilePhysicalInventory(
+  eventId: Types.ObjectId,
+  unitPriceInr: number,
+  quota?: number
+) {
+  const ev = quota !== undefined ? null : await Event.findById(eventId).select('physicalTicketQuota').lean();
+  const targetQuota = Math.min(quota ?? ev?.physicalTicketQuota ?? 99, 99);
+
+  const existing = await Ticket.find({
+    eventId,
+    ticketKind: 'PHYSICAL',
+    inventoryStatus: { $ne: 'ARCHIVED' },
+  })
     .select('serialNumber ticketNumber qrToken inventoryStatus')
     .lean();
 
   const existingSerials = new Set(existing.map((t) => t.serialNumber));
   const toCreate = [];
 
-  for (let serial = 1; serial <= 200; serial++) {
+  for (let serial = 1; serial <= targetQuota; serial++) {
     if (!existingSerials.has(serial)) {
-      const ticketNumber = `FLV-2026-${String(serial).padStart(4, '0')}`;
+      const ticketNumber = `FLV-${String(serial).padStart(4, '0')}`;
       toCreate.push({
         ticketNumber,
         eventId,
@@ -178,6 +190,7 @@ export async function reconcilePhysicalInventory(eventId: Types.ObjectId, unitPr
         serialNumber: serial,
         inventoryStatus: 'AVAILABLE' as const,
         printedCount: 0,
+        handedOver: false,
       });
     }
   }
@@ -186,7 +199,11 @@ export async function reconcilePhysicalInventory(eventId: Types.ObjectId, unitPr
     await Ticket.insertMany(toCreate, { ordered: false });
   }
 
-  const all = await Ticket.find({ eventId, ticketKind: 'PHYSICAL' })
+  const all = await Ticket.find({
+    eventId,
+    ticketKind: 'PHYSICAL',
+    inventoryStatus: { $ne: 'ARCHIVED' },
+  })
     .select('ticketNumber qrToken inventoryStatus')
     .lean();
 

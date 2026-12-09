@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Printer,
   Ticket,
-  CheckCircle2,
   Clock,
-  XCircle,
   IndianRupee,
   Users,
-  Layers,
   RefreshCw,
   QrCode,
+  PhoneCall,
+  CalendarCheck,
+  CreditCard,
 } from 'lucide-react';
 import { useEvent } from '../../context/EventContext';
 import { api } from '../../lib/api';
@@ -41,93 +40,23 @@ export function OverviewPage() {
     loadStats();
   }, [loadStats]);
 
-  const cards = stats
-    ? [
-        {
-          label: 'Total Revenue',
-          value: formatINR(stats.total_revenue_inr),
-          sub: 'Verified paid orders',
-          icon: IndianRupee,
-          accent: 'text-[#D4AF37]',
-        },
-        {
-          label: 'Total Tickets Sold',
-          value: String(stats.total_tickets_sold),
-          sub: `${stats.physical_sold} Physical • ${stats.digital_sold} Digital`,
-          icon: Ticket,
-          accent: 'text-emerald-400',
-        },
-        {
-          label: 'Physical Printed',
-          value: `${stats.physical_printed_tickets} / ${stats.physical_total_inventory}`,
-          sub: 'Printing does not mark sold',
-          icon: Printer,
-          accent: 'text-neutral-200',
-        },
-        {
-          label: 'Available Physical',
-          value: String(stats.physical_available),
-          sub: `${stats.physical_damaged} Damaged • ${stats.physical_cancelled} Cancelled`,
-          icon: Layers,
-          accent: 'text-sky-400',
-        },
-        {
-          label: 'Total Bookings',
-          value: String(stats.total_bookings),
-          sub: `${stats.confirmed_bookings} Confirmed`,
-          icon: CheckCircle2,
-          accent: 'text-emerald-400',
-        },
-        {
-          label: 'Pending Payments',
-          value: String(stats.pending_payments),
-          sub: 'Awaiting verification',
-          icon: Clock,
-          accent: 'text-amber-400',
-        },
-        {
-          label: 'Cancelled Bookings',
-          value: String(stats.cancelled_bookings),
-          sub: 'Invalidated passes',
-          icon: XCircle,
-          accent: 'text-rose-400',
-        },
-        {
-          label: 'Guests Checked In',
-          value: String(stats.guests_checked_in),
-          sub: `Out of ${stats.total_tickets_sold} sold passes`,
-          icon: Users,
-          accent: 'text-[#F0D78C]',
-        },
-      ]
-    : [];
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#D4AF37]">
-            Command Center
+            Flavours Musical Night 2026
           </p>
-          <h1 className="mt-1 font-display text-3xl font-bold text-white">Event Overview</h1>
+          <h1 className="mt-1 font-display text-3xl font-bold text-white">Dashboard</h1>
         </div>
-        <div className="flex items-center gap-3">
-          <Link
-            to="/admin/scanner"
-            className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0A0A0C] hover:bg-[#F0D78C]"
-          >
-            <QrCode className="h-4 w-4" />
-            Open Gate Scanner
-          </Link>
-          <button
-            type="button"
-            onClick={loadStats}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 px-3.5 py-2.5 text-xs text-neutral-300 hover:border-[#D4AF37]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={loadStats}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-700 px-4 py-2.5 text-xs font-medium text-neutral-300 hover:border-[#D4AF37]"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
       </div>
 
       {error && (
@@ -137,69 +66,131 @@ export function OverviewPage() {
       )}
 
       {loading && !stats ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="luxury-card h-28 animate-pulse rounded-xl p-5" />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="luxury-card h-28 animate-pulse rounded-2xl p-5" />
           ))}
         </div>
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {cards.map((c) => {
-            const Icon = c.icon;
-            return (
-              <div key={c.label} className="luxury-card rounded-xl p-5">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
-                    {c.label}
-                  </p>
-                  <Icon className={`h-4 w-4 ${c.accent}`} />
-                </div>
-                <p className={`mt-2 text-2xl font-bold ${c.accent}`}>{c.value}</p>
-                <p className="mt-1 text-xs text-neutral-500">{c.sub}</p>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      ) : stats ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="luxury-card rounded-2xl p-5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
+                Total Revenue
+              </p>
+              <IndianRupee className="h-4 w-4 text-[#D4AF37]" />
+            </div>
+            <p className="mt-2 text-3xl font-bold text-[#D4AF37]">
+              {formatINR(stats.total_revenue_inr)}
+            </p>
+            <p className="mt-1 text-xs text-neutral-400">
+              {stats.confirmed_bookings} confirmed bookings
+            </p>
+          </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
+          <div className="luxury-card rounded-2xl p-5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
+                Tickets Sold
+              </p>
+              <Ticket className="h-4 w-4 text-emerald-400" />
+            </div>
+            <p className="mt-2 text-3xl font-bold text-emerald-400">{stats.total_tickets_sold}</p>
+            <p className="mt-1 text-xs text-neutral-400">
+              {stats.digital_sold} Digital • {stats.physical_sold} Physical ({stats.physical_available}{' '}
+              avail)
+            </p>
+          </div>
+
+          <div className="luxury-card rounded-2xl p-5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
+                Pending Payments
+              </p>
+              <Clock className="h-4 w-4 text-amber-400" />
+            </div>
+            <p className="mt-2 text-3xl font-bold text-amber-400">{stats.pending_payments}</p>
+            <p className="mt-1 text-xs text-neutral-400">Awaiting restaurant confirmation</p>
+          </div>
+
+          <div className="luxury-card rounded-2xl p-5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
+                Guests Checked In
+              </p>
+              <Users className="h-4 w-4 text-[#F0D78C]" />
+            </div>
+            <p className="mt-2 text-3xl font-bold text-white">
+              {stats.guests_checked_in}{' '}
+              <span className="text-base font-normal text-neutral-400">
+                / {stats.total_tickets_sold}
+              </span>
+            </p>
+            <p className="mt-1 text-xs text-neutral-400">Validated at entrance gate</p>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Quick Actions */}
+      <div className="grid gap-4 sm:grid-cols-2">
         <Link
-          to="/admin/inventory"
-          className="luxury-card rounded-xl p-5 transition-colors hover:border-[#D4AF37]/50"
+          to="/admin/add-booking"
+          className="luxury-card rounded-2xl p-6 flex items-center gap-4 transition-colors hover:border-[#D4AF37]/60"
         >
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-            Physical Inventory
-          </p>
-          <p className="mt-1 text-sm font-medium text-white">
-            Generate &amp; Print 200 Passes (FLV-2026-0001 to 0200)
-          </p>
-          <p className="mt-1 text-xs text-neutral-400">
-            Assign counter tickets, mark damaged, or reissue cancelled passes safely.
-          </p>
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#D4AF37] text-[#0A0A0C] shrink-0">
+            <PhoneCall className="h-6 w-6" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-white">Add Phone or Walk-in Booking</p>
+            <p className="mt-0.5 text-sm text-neutral-400">
+              Create counter or telephone bookings and issue physical passes.
+            </p>
+          </div>
         </Link>
+
+        <Link
+          to="/admin/payments"
+          className="luxury-card rounded-2xl p-6 flex items-center gap-4 transition-colors hover:border-[#D4AF37]/60"
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#D4AF37]/40 bg-[#141418] text-[#D4AF37] shrink-0">
+            <CreditCard className="h-6 w-6" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-white">Confirm Restaurant Payments</p>
+            <p className="mt-0.5 text-sm text-neutral-400">
+              Search Pay-at-Restaurant reservations and confirm payment.
+            </p>
+          </div>
+        </Link>
+
+        <Link
+          to="/admin/tickets"
+          className="luxury-card rounded-2xl p-6 flex items-center gap-4 transition-colors hover:border-[#D4AF37]/60"
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#D4AF37]/40 bg-[#141418] text-[#D4AF37] shrink-0">
+            <QrCode className="h-6 w-6" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-white">Validate &amp; Search Tickets</p>
+            <p className="mt-0.5 text-sm text-neutral-400">
+              Open QR gate scanner or search all digital &amp; physical passes.
+            </p>
+          </div>
+        </Link>
+
         <Link
           to="/admin/bookings"
-          className="luxury-card rounded-xl p-5 transition-colors hover:border-[#D4AF37]/50"
+          className="luxury-card rounded-2xl p-6 flex items-center gap-4 transition-colors hover:border-[#D4AF37]/60"
         >
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-            Bookings &amp; Approvals
-          </p>
-          <p className="mt-1 text-sm font-medium text-white">Verify Pending UPI &amp; Cash Orders</p>
-          <p className="mt-1 text-xs text-neutral-400">
-            Confirm settlements to activate digital QR passes for guests.
-          </p>
-        </Link>
-        <Link
-          to="/admin/reports"
-          className="luxury-card rounded-xl p-5 transition-colors hover:border-[#D4AF37]/50"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-            Analytics &amp; Exports
-          </p>
-          <p className="mt-1 text-sm font-medium text-white">Download CSV &amp; PDF Reports</p>
-          <p className="mt-1 text-xs text-neutral-400">
-            Daily sales, physical vs digital breakdown, and attendance logs.
-          </p>
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#D4AF37]/40 bg-[#141418] text-[#D4AF37] shrink-0">
+            <CalendarCheck className="h-6 w-6" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-white">View All Bookings</p>
+            <p className="mt-0.5 text-sm text-neutral-400">
+              Review all online, phone, and walk-in bookings in one place.
+            </p>
+          </div>
         </Link>
       </div>
     </div>

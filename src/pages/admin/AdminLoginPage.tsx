@@ -15,7 +15,7 @@ export function AdminLoginPage() {
 
   useEffect(() => {
     if (!loading && staff && staff.is_active) {
-      navigate(staff.role_id === 'ENTRY_STAFF' ? '/admin/scanner' : '/admin', { replace: true });
+      navigate(staff.role_id === 'ENTRY_STAFF' ? '/admin/tickets' : '/admin', { replace: true });
     }
   }, [loading, staff, navigate]);
 

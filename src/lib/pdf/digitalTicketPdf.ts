@@ -6,15 +6,86 @@ export interface DigitalTicketPdfInput {
   qrToken: string;
   customerName: string;
   bookingReference: string;
-  unitPriceInr: number;
-  restaurantName: string;
-  eventTitle: string;
-  eventDateLabel: string;
-  doorsOpenTime: string;
-  venueName: string;
-  venueAddress: string;
-  contactPhone: string;
+  unitPriceInr?: number;
+  restaurantName?: string;
+  eventTitle?: string;
+  eventDateLabel?: string;
+  doorsOpenTime?: string;
+  venueName?: string;
+  venueAddress?: string;
+  contactPhone?: string;
   entryInstructions?: string[];
+}
+
+// Uploaded final ticket image dimensions: 1024 x 507 px (horizontal landscape)
+const TEMPLATE_W_PX = 1024;
+const TEMPLATE_H_PX = 507;
+const PAGE_W_MM = 210;
+const PX_TO_MM = PAGE_W_MM / TEMPLATE_W_PX;
+const PAGE_H_MM = TEMPLATE_H_PX * PX_TO_MM;
+
+let cachedTemplateDataUrl: string | null = null;
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Failed to read ticket template image.'));
+      reader.readAsDataURL(blob);
+    });
+  }
+  const ab = await blob.arrayBuffer();
+  const bytes = new Uint8Array(ab);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `data:image/jpeg;base64,${btoa(binary)}`;
+}
+
+async function loadTemplateDataUrl(): Promise<string> {
+  if (cachedTemplateDataUrl) return cachedTemplateDataUrl;
+
+  const res = await fetch('/images/digital-ticket-template.jpg');
+  if (!res.ok) {
+    throw new Error(`Unable to load digital ticket template image (${res.status}).`);
+  }
+  const blob = await res.blob();
+  cachedTemplateDataUrl = await blobToDataUrl(blob);
+  return cachedTemplateDataUrl;
+}
+
+function drawFittedText(
+  doc: jsPDF,
+  rawText: string,
+  xMm: number,
+  baselineYMm: number,
+  maxWidthMm: number,
+  startFontPt: number,
+  minFontPt: number
+): void {
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 19, 17);
+
+  let text = rawText.trim() || '-';
+  let fontSize = startFontPt;
+  doc.setFontSize(fontSize);
+
+  while (fontSize > minFontPt && doc.getTextWidth(text) > maxWidthMm) {
+    fontSize = Number((fontSize - 0.3).toFixed(2));
+    doc.setFontSize(fontSize);
+  }
+
+  if (doc.getTextWidth(text) > maxWidthMm) {
+    let base = text;
+    while (base.length > 1 && doc.getTextWidth(`${base.trimEnd()}...`) > maxWidthMm) {
+      base = base.slice(0, -1);
+    }
+    text = base.length > 0 ? `${base.trimEnd()}...` : '...';
+  }
+
+  doc.text(text, xMm, baselineYMm);
 }
 
 export async function generateDigitalTicketsPdf(
@@ -23,156 +94,32 @@ export async function generateDigitalTicketsPdf(
 ): Promise<void> {
   if (tickets.length === 0) return;
 
+  const templateDataUrl = await loadTemplateDataUrl();
+
   const doc = new jsPDF({
-    orientation: 'portrait',
+    orientation: 'landscape',
     unit: 'mm',
-    format: 'a4',
+    format: [PAGE_W_MM, PAGE_H_MM],
+    compress: true,
   });
 
   for (let i = 0; i < tickets.length; i++) {
-    if (i > 0) doc.addPage();
+    if (i > 0) doc.addPage([PAGE_W_MM, PAGE_H_MM], 'landscape');
     const t = tickets[i];
-    const qrDataUrl = await generateQrDataUrl(t.qrToken, { width: 360 });
+    const qrDataUrl = await generateQrDataUrl(t.qrToken, { width: 480 });
 
-    // Page background
-    doc.setFillColor(10, 10, 12);
-    doc.rect(0, 0, 210, 297, 'F');
+    // Preserve exact horizontal ticket design edge-to-edge without rotation
+    doc.addImage(templateDataUrl, 'JPEG', 0, 0, PAGE_W_MM, PAGE_H_MM, 'ticket-template', 'FAST');
 
-    // Outer luxury gold frame
-    doc.setDrawColor(212, 175, 55);
-    doc.setLineWidth(0.9);
-    doc.rect(12, 12, 186, 273);
-    doc.setLineWidth(0.3);
-    doc.rect(15, 15, 180, 267);
+    // Cream left panel fields (calibrated to 1024x507 uploaded image)
+    drawFittedText(doc, t.customerName, 123.5 * PX_TO_MM, 212.5 * PX_TO_MM, 90.5 * PX_TO_MM, 7.4, 4.4);
+    drawFittedText(doc, t.ticketNumber, 102 * PX_TO_MM, 254.5 * PX_TO_MM, 112 * PX_TO_MM, 7.6, 5.2);
+    drawFittedText(doc, t.bookingReference, 130 * PX_TO_MM, 294.5 * PX_TO_MM, 84 * PX_TO_MM, 7.0, 4.6);
 
-    // Header band
-    doc.setFillColor(20, 20, 24);
-    doc.rect(18, 18, 174, 48, 'F');
-    doc.setDrawColor(212, 175, 55);
-    doc.line(18, 66, 192, 66);
-
-    doc.setTextColor(212, 175, 55);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text(t.restaurantName.toUpperCase(), 105, 30, { align: 'center' });
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('times', 'bold');
-    doc.setFontSize(24);
-    doc.text('MUSICAL NIGHT 2026', 105, 43, { align: 'center' });
-
-    doc.setTextColor(240, 215, 140);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(11);
-    doc.text(`${t.eventDateLabel.toUpperCase()}  •  DOORS OPEN ${t.doorsOpenTime.toUpperCase()}`, 105, 54, {
-      align: 'center',
-    });
-
-    // Ticket ID & Pass badge
-    doc.setFillColor(28, 28, 34);
-    doc.roundedRect(24, 74, 162, 24, 2, 2, 'F');
-    doc.setDrawColor(212, 175, 55);
-    doc.roundedRect(24, 74, 162, 24, 2, 2, 'S');
-
-    doc.setTextColor(156, 163, 175);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.text('UNIQUE TICKET ID', 32, 82);
-    doc.text('BOOKING REF', 110, 82);
-    doc.text('ADMIT PRICE', 160, 82);
-
-    doc.setTextColor(212, 175, 55);
-    doc.setFont('courier', 'bold');
-    doc.setFontSize(13);
-    doc.text(t.ticketNumber, 32, 91);
-
-    doc.setTextColor(245, 242, 235);
-    doc.setFont('courier', 'bold');
-    doc.setFontSize(11);
-    doc.text(t.bookingReference, 110, 91);
-
-    doc.setTextColor(212, 175, 55);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
-    doc.text(`INR ${t.unitPriceInr.toLocaleString('en-IN')}`, 160, 91);
-
-    // Guest & Event details
-    doc.setTextColor(156, 163, 175);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.text('GUEST NAME', 24, 112);
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(16);
-    doc.text(t.customerName, 24, 120);
-
-    doc.setTextColor(156, 163, 175);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.text('EVENT VENUE', 24, 134);
-
-    doc.setTextColor(245, 242, 235);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11.5);
-    doc.text(t.venueName, 24, 141);
-
-    doc.setTextColor(180, 184, 192);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    const addrLines = doc.splitTextToSize(t.venueAddress, 160);
-    doc.text(addrLines, 24, 147);
-
-    // QR Code Center Panel
-    doc.setFillColor(20, 20, 24);
-    doc.roundedRect(55, 162, 100, 74, 3, 3, 'F');
-    doc.setDrawColor(212, 175, 55);
-    doc.roundedRect(55, 162, 100, 74, 3, 3, 'S');
-
-    // White QR container for maximum scanner reliability
+    // Replace sample QR inside rounded gold box with real unique QR code
     doc.setFillColor(255, 255, 255);
-    doc.roundedRect(77, 169, 56, 56, 2, 2, 'F');
-    doc.addImage(qrDataUrl, 'PNG', 79, 171, 52, 52);
-
-    doc.setTextColor(212, 175, 55);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.text('PRESENT THIS QR AT FLAVOURS ENTRY GATE', 105, 232, { align: 'center' });
-
-    // Entry instructions
-    doc.setDrawColor(50, 50, 60);
-    doc.line(24, 244, 186, 244);
-
-    doc.setTextColor(212, 175, 55);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.text('ENTRY GUIDELINES', 24, 251);
-
-    doc.setTextColor(180, 184, 192);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    const instructions = t.entryInstructions?.length
-      ? t.entryInstructions
-      : [
-          'Valid for 1 person admission on 31 December 2026.',
-          'Each QR code is cryptographically unique and verified at entry.',
-          `Support: ${t.contactPhone}`,
-        ];
-    let y = 257;
-    for (const line of instructions.slice(0, 3)) {
-      const wrapped = doc.splitTextToSize(`• ${line}`, 160);
-      doc.text(wrapped, 24, y);
-      y += wrapped.length * 4.5;
-    }
-
-    doc.setTextColor(120, 124, 134);
-    doc.setFontSize(7.5);
-    doc.text(
-      `Pass ${i + 1} of ${tickets.length}  •  Flavours Restaurant, Gudivada, Andhra Pradesh`,
-      105,
-      278,
-      { align: 'center' }
-    );
+    doc.rect(34.5 * PX_TO_MM, 341.5 * PX_TO_MM, 87 * PX_TO_MM, 87 * PX_TO_MM, 'F');
+    doc.addImage(qrDataUrl, 'PNG', 35.5 * PX_TO_MM, 342.5 * PX_TO_MM, 85 * PX_TO_MM, 85 * PX_TO_MM);
   }
 
   doc.save(filename);

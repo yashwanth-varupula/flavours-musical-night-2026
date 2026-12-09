@@ -1,4 +1,4 @@
-export const TICKET_PRICE_INR = 1559;
+export const TICKET_PRICE_INR = 1549;
 
 export function formatINR(amount: number): string {
   return new Intl.NumberFormat('en-IN', {

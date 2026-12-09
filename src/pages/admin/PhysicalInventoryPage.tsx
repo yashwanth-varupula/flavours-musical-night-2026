@@ -5,7 +5,6 @@ import {
   Download,
   UserPlus,
   AlertTriangle,
-  RotateCcw,
   Search,
   RefreshCw,
   X,
@@ -41,6 +40,7 @@ export function PhysicalInventoryPage() {
   const [assignMethod, setAssignMethod] = useState<PaymentMethod>('CASH');
   const [assignTxRef, setAssignTxRef] = useState('');
   const [assignMarkPaid, setAssignMarkPaid] = useState(true);
+  const [assignHandedOver, setAssignHandedOver] = useState(true);
 
   const loadInventory = useCallback(async () => {
     setLoading(true);
@@ -83,7 +83,7 @@ export function PhysicalInventoryPage() {
     });
   }, [items, search, statusFilter]);
 
-  const handleGenerate200 = async () => {
+  const handleGenerateQuota = async () => {
     if (!event.id) return;
     setBusy(true);
     setFeedback(null);
@@ -93,7 +93,7 @@ export function PhysicalInventoryPage() {
         { event_id: event.id }
       );
       setFeedback(
-        `Inventory synchronized: ${data.created} newly generated, ${data.total_inventory} total physical passes (FLV-2026-0001 to FLV-2026-0200).`
+        `Inventory synchronized: ${data.created} newly generated, ${data.total_inventory} total physical passes (FLV-P-0001 to FLV-P-${String(event.physical_ticket_quota).padStart(4, '0')}).`
       );
       await loadInventory();
     } catch (err) {
@@ -170,6 +170,7 @@ export function PhysicalInventoryPage() {
           payment_method: assignMethod,
           transaction_reference: assignTxRef.trim() || null,
           mark_paid: assignMarkPaid,
+          mark_handed_over: assignMarkPaid && assignHandedOver,
         }
       );
       setFeedback(
@@ -204,29 +205,12 @@ export function PhysicalInventoryPage() {
     }
   };
 
-  const handleReissueCancelled = async (code: string) => {
-    const confirmed = window.confirm(
-      `Safely reissue ${code}? This rotates its QR token so any previously printed/shared QR code is permanently invalidated.`
-    );
-    if (!confirmed) return;
-    setBusy(true);
-    try {
-      await api.post('/inventory/reissue', { ticket_code: code });
-      setFeedback(`${code} safely reissued with a fresh QR token and returned to AVAILABLE.`);
-      await loadInventory();
-    } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#D4AF37]">
-            Series FLV-2026-0001 to FLV-2026-0200
+            Series FLV-P-0001 to FLV-P-{String(event.physical_ticket_quota).padStart(4, '0')}
           </p>
           <h1 className="mt-1 font-display text-3xl font-bold text-white">
             Physical Ticket Inventory
@@ -234,15 +218,15 @@ export function PhysicalInventoryPage() {
         </div>
 
         <div className="flex flex-wrap gap-2.5">
-          {items.length < 200 && (
+          {items.length < event.physical_ticket_quota && (
             <button
               type="button"
               disabled={busy}
-              onClick={handleGenerate200}
+              onClick={handleGenerateQuota}
               className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0A0A0C] hover:bg-[#F0D78C] disabled:opacity-50"
             >
               <Layers className="h-4 w-4" />
-              Generate 200 Physical Tickets
+              Sync {event.physical_ticket_quota} Physical Tickets
             </button>
           )}
           {items.length > 0 && (
@@ -250,7 +234,7 @@ export function PhysicalInventoryPage() {
               type="button"
               disabled={busy}
               onClick={() =>
-                handlePrintA4Batch(items, 'Flavours-2026-All-200-Physical-Tickets-A4.pdf')
+                handlePrintA4Batch(items, `Flavours-2026-Physical-Tickets-A4.pdf`)
               }
               className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#141418] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#F0D78C] hover:bg-[#1C1C22] disabled:opacity-50"
             >
@@ -270,7 +254,7 @@ export function PhysicalInventoryPage() {
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {[
-          { label: 'Total Quota', val: `${counts.total} / 200`, cls: 'text-white' },
+          { label: 'Total Quota', val: `${counts.total} / ${event.physical_ticket_quota}`, cls: 'text-white' },
           { label: 'Available', val: counts.available, cls: 'text-emerald-400' },
           { label: 'Sold', val: counts.sold, cls: 'text-[#D4AF37]' },
           { label: 'Reserved', val: counts.reserved, cls: 'text-amber-400' },
@@ -350,7 +334,7 @@ export function PhysicalInventoryPage() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search FLV-2026-0001 or customer..."
+            placeholder="Search FLV-P-0001 or customer..."
             className="w-full rounded-lg border border-neutral-800 bg-[#141418] py-2.5 pl-10 pr-4 text-sm text-white placeholder:text-neutral-500 focus:border-[#D4AF37] focus:outline-none"
           />
         </div>
@@ -394,7 +378,7 @@ export function PhysicalInventoryPage() {
                   <td colSpan={7} className="px-4 py-8 text-center text-neutral-500">
                     {loading
                       ? 'Loading physical ticket inventory...'
-                      : 'No physical tickets generated yet. Click "Generate 200 Physical Tickets".'}
+                      : 'No physical tickets generated yet. Click "Sync Physical Tickets".'}
                   </td>
                 </tr>
               ) : (
@@ -426,7 +410,13 @@ export function PhysicalInventoryPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-xs text-neutral-300">
-                      {item.ticket?.admitted_count ? 'Checked In' : 'Not Used'}
+                      {item.ticket?.admitted_count
+                        ? 'Checked In'
+                        : item.handed_over
+                          ? 'Handed Over'
+                          : item.status === 'SOLD'
+                            ? 'Pending Handover'
+                            : 'Not Used'}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1.5">
@@ -462,14 +452,12 @@ export function PhysicalInventoryPage() {
                           </button>
                         )}
                         {item.status === 'CANCELLED' && (
-                          <button
-                            type="button"
-                            title="Safely Reissue Cancelled Ticket (Rotates QR)"
-                            onClick={() => handleReissueCancelled(item.ticket_code)}
-                            className="rounded-md border border-sky-500/40 p-1.5 text-sky-300 hover:bg-sky-500/15"
+                          <span
+                            title="Cancelled ticket IDs are permanently retired and never recycled"
+                            className="text-[10px] uppercase tracking-wider text-neutral-500 px-1.5"
                           >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </button>
+                            Retired
+                          </span>
                         )}
                       </div>
                     </td>
@@ -561,6 +549,17 @@ export function PhysicalInventoryPage() {
                 />
                 Payment verified &amp; received now (marks tickets SOLD &amp; activates QR)
               </label>
+              {assignMarkPaid && (
+                <label className="flex items-center gap-2 text-xs text-neutral-300">
+                  <input
+                    type="checkbox"
+                    checked={assignHandedOver}
+                    onChange={(e) => setAssignHandedOver(e.target.checked)}
+                    className="accent-[#D4AF37]"
+                  />
+                  Mark physical passes as handed over to customer now
+                </label>
+              )}
             </div>
 
             <button

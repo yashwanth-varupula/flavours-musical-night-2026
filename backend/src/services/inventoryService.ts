@@ -1,12 +1,20 @@
 import { HttpError } from '../middleware/errorHandler.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { Booking } from '../models/Booking.js';
-import { nextSequence } from '../models/Counter.js';
+import { Counter, nextSequence } from '../models/Counter.js';
 import { Customer } from '../models/Customer.js';
 import { Event } from '../models/Event.js';
 import { Payment, type PaymentMethod } from '../models/Payment.js';
 import { Ticket } from '../models/Ticket.js';
 import { generateSecureToken, normalizeMobile } from '../utils/crypto.js';
+import {
+  allocateBookingReference,
+  formatTicketNumber,
+  normalizeGuestNames,
+  PHYSICAL_TICKET_MAX,
+} from '../utils/numbering.js';
+import { assertCapacityAvailable, withEventLock } from './capacityService.js';
+import { confirmBookingPayment } from './paymentService.js';
 
 export async function generatePhysicalTickets(
   eventId: string,
@@ -16,15 +24,20 @@ export async function generatePhysicalTickets(
   const event = await Event.findById(eventId);
   if (!event) throw new HttpError(404, 'Event not found.');
 
-  const existing = await Ticket.find({ eventId: event._id, ticketKind: 'PHYSICAL' })
+  const targetQuota = Math.min(event.physicalTicketQuota ?? PHYSICAL_TICKET_MAX, PHYSICAL_TICKET_MAX);
+  const existing = await Ticket.find({
+    eventId: event._id,
+    ticketKind: 'PHYSICAL',
+    inventoryStatus: { $ne: 'ARCHIVED' },
+  })
     .select('serialNumber')
     .lean();
   const existingSet = new Set(existing.map((e) => e.serialNumber));
 
   const toCreate = [];
-  for (let serial = 1; serial <= 200; serial++) {
+  for (let serial = 1; serial <= targetQuota; serial++) {
     if (!existingSet.has(serial)) {
-      const code = `FLV-2026-${String(serial).padStart(4, '0')}`;
+      const code = formatTicketNumber(serial);
       toCreate.push({
         ticketNumber: code,
         eventId: event._id,
@@ -36,6 +49,7 @@ export async function generatePhysicalTickets(
         serialNumber: serial,
         inventoryStatus: 'AVAILABLE' as const,
         printedCount: 0,
+        handedOver: false,
       });
     }
   }
@@ -44,13 +58,19 @@ export async function generatePhysicalTickets(
     await Ticket.insertMany(toCreate, { ordered: false });
   }
 
+  await Counter.findByIdAndUpdate(
+    'physical_ticket',
+    { $max: { seq: targetQuota } },
+    { upsert: true }
+  );
+
   await AuditLog.create({
     actorUserId: userId,
     actorStaffId: staffId,
     action: 'GENERATE_PHYSICAL_INVENTORY',
     entityType: 'events',
     entityId: eventId,
-    metadata: { createdCount: toCreate.length, existingCount: existing.length },
+    metadata: { createdCount: toCreate.length, existingCount: existing.length, targetQuota },
   });
 
   return { created: toCreate.length, total_inventory: existing.length + toCreate.length };
@@ -88,9 +108,11 @@ export async function assignPhysicalTickets(input: {
   fullName: string;
   mobile: string;
   email?: string | null;
+  guestNames?: string[] | null;
   paymentMethod: PaymentMethod;
   transactionReference?: string | null;
   markPaid: boolean;
+  markHandedOver?: boolean;
   staffId: string;
   userId: string;
 }) {
@@ -105,120 +127,361 @@ export async function assignPhysicalTickets(input: {
   if (mobileNorm.length < 10) {
     throw new HttpError(400, 'Valid 10-digit mobile number is required.');
   }
+  const normalizedGuests = normalizeGuestNames(
+    input.fullName,
+    input.ticketCodes.length,
+    input.guestNames
+  );
 
-  // Atomically claim all requested AVAILABLE physical tickets one by one
-  const claimedIds: string[] = [];
-  const targetInvStatus = input.markPaid ? 'SOLD' : 'RESERVED';
-  const targetTicketStatus = input.markPaid ? 'ACTIVE' : 'UNISSUED';
-  const now = new Date();
+  return withEventLock(event._id.toString(), async () => {
+    const qty = input.ticketCodes.length;
+    await assertCapacityAvailable(event, 'PHYSICAL', qty);
 
-  for (const code of input.ticketCodes) {
-    const claimed = await Ticket.findOneAndUpdate(
-      {
-        eventId: event._id,
-        ticketNumber: code,
-        ticketKind: 'PHYSICAL',
-        inventoryStatus: 'AVAILABLE',
-      },
+    const claimedIds: string[] = [];
+    const targetInvStatus = input.markPaid ? 'SOLD' : 'RESERVED';
+    const targetTicketStatus = input.markPaid ? 'ACTIVE' : 'UNISSUED';
+    const handedOver = Boolean(input.markPaid && input.markHandedOver);
+    const now = new Date();
+
+    for (const code of input.ticketCodes) {
+      const claimed = await Ticket.findOneAndUpdate(
+        {
+          eventId: event._id,
+          ticketNumber: code,
+          ticketKind: 'PHYSICAL',
+          inventoryStatus: 'AVAILABLE',
+        },
+        {
+          $set: {
+            inventoryStatus: targetInvStatus,
+            status: targetTicketStatus,
+            assignedByStaffId: input.staffId,
+            ...(input.markPaid ? { issuedAt: now, soldAt: now } : {}),
+            ...(handedOver ? { handedOver: true, handedOverAt: now, handedOverByStaffId: input.staffId } : {}),
+          },
+        },
+        { new: true }
+      );
+
+      if (!claimed) {
+        if (claimedIds.length > 0) {
+          await Ticket.updateMany(
+            { _id: { $in: claimedIds } },
+            {
+              $set: {
+                inventoryStatus: 'AVAILABLE',
+                status: 'UNISSUED',
+                assignedByStaffId: null,
+                issuedAt: null,
+                soldAt: null,
+                handedOver: false,
+                handedOverAt: null,
+                handedOverByStaffId: null,
+              },
+            }
+          );
+        }
+        throw new HttpError(409, `Physical ticket ${code} is no longer AVAILABLE.`);
+      }
+      claimedIds.push(claimed._id.toString());
+    }
+
+    const cleanEmail = input.email?.trim() ? input.email.trim().toLowerCase() : null;
+    const customer = await Customer.findOneAndUpdate(
+      { mobileNormalized: mobileNorm },
       {
         $set: {
-          inventoryStatus: targetInvStatus,
-          status: targetTicketStatus,
-          assignedByStaffId: input.staffId,
-          ...(input.markPaid ? { issuedAt: now, soldAt: now } : {}),
+          fullName: input.fullName.trim(),
+          mobile: input.mobile.trim(),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
         },
+        $setOnInsert: { mobileNormalized: mobileNorm },
       },
-      { new: true }
+      { upsert: true, new: true }
     );
 
-    if (!claimed) {
-      // Revert any claimed tickets in this batch
-      if (claimedIds.length > 0) {
-        await Ticket.updateMany(
-          { _id: { $in: claimedIds } },
+    const totalAmountInr = qty * event.ticketPriceInr;
+    const bookingReference = await allocateBookingReference('PHYSICAL');
+    const publicAccessToken = generateSecureToken(24);
+
+    const booking = await Booking.create({
+      bookingReference,
+      publicAccessToken,
+      eventId: event._id,
+      customerId: customer._id,
+      source: 'PHYSICAL_ASSIGNMENT',
+      ticketType: 'PHYSICAL',
+      quantity: qty,
+      guestNames: normalizedGuests,
+      unitPriceInr: event.ticketPriceInr,
+      totalAmountInr,
+      status: input.markPaid ? 'CONFIRMED' : 'PENDING_PAYMENT',
+      paymentStatus: input.markPaid ? 'PAID' : 'PENDING',
+      createdByStaffId: input.staffId,
+      confirmedAt: input.markPaid ? now : null,
+    });
+
+    const receiptSeq = input.markPaid ? await nextSequence('payment_receipt', 1001) : null;
+    const receiptNumber = receiptSeq ? `RCPT-FMN-2026-${String(receiptSeq).padStart(5, '0')}` : null;
+
+    await Payment.create({
+      bookingId: booking._id,
+      idempotencyKey: `phys-${booking._id.toString()}`,
+      receiptNumber,
+      paymentMethod: input.paymentMethod,
+      paymentSubMethod: input.paymentMethod.toLowerCase(),
+      paymentInstrumentSummary:
+        input.paymentMethod === 'CASH'
+          ? 'Cash at Restaurant Counter'
+          : `${input.paymentMethod} at Counter`,
+      amountInr: totalAmountInr,
+      currency: 'INR',
+      status: input.markPaid ? 'PAID' : 'PENDING',
+      transactionReference: input.transactionReference?.trim() || null,
+      verifiedByStaffId: input.markPaid ? input.staffId : null,
+      verifiedAt: input.markPaid ? now : null,
+    });
+
+    await Promise.all(
+      claimedIds.map((ticketId, idx) =>
+        Ticket.updateOne(
+          { _id: ticketId },
           {
             $set: {
-              inventoryStatus: 'AVAILABLE',
-              status: 'UNISSUED',
-              assignedByStaffId: null,
-              issuedAt: null,
-              soldAt: null,
+              bookingId: booking._id,
+              customerId: customer._id,
+              guestName: normalizedGuests[idx] || input.fullName.trim(),
+              unitPriceInr: event.ticketPriceInr,
             },
           }
-        );
-      }
-      throw new HttpError(409, `Physical ticket ${code} is no longer AVAILABLE.`);
-    }
-    claimedIds.push(claimed._id.toString());
+        )
+      )
+    );
+
+    await AuditLog.create({
+      actorUserId: input.userId,
+      actorStaffId: input.staffId,
+      action: 'ASSIGN_PHYSICAL_TICKETS',
+      entityType: 'bookings',
+      entityId: booking._id.toString(),
+      metadata: { ticketCodes: input.ticketCodes, markPaid: input.markPaid, handedOver },
+    });
+
+    return {
+      bookingId: booking._id.toString(),
+      bookingReference,
+      publicAccessToken,
+      assignedCount: qty,
+      receiptNumber,
+    };
+  });
+}
+
+/**
+ * Creates a Telephone or Walk-in booking via Admin Dashboard (Rules C & D).
+ * Never assigns physical ticket IDs unless payment is recorded & confirmed.
+ * For Walk-in bookings, records payment, assigns physical ticket IDs, and marks handed over.
+ */
+export async function createDeskBooking(input: {
+  eventId: string;
+  source: 'PHONE' | 'WALK_IN';
+  fullName: string;
+  mobile: string;
+  email?: string | null;
+  quantity: number;
+  guestNames?: string[] | null;
+  collectPaymentNow: boolean;
+  paymentMethod?: PaymentMethod;
+  transactionReference?: string | null;
+  ticketCodes?: string[];
+  markHandedOver?: boolean;
+  notes?: string | null;
+  staffId: string;
+  userId: string;
+}) {
+  const trimmedName = input.fullName.trim();
+  if (trimmedName.length < 2) {
+    throw new HttpError(400, 'Customer full name must be at least 2 characters.');
+  }
+  const mobileNorm = normalizeMobile(input.mobile);
+  if (mobileNorm.length < 10) {
+    throw new HttpError(400, 'Valid 10-digit mobile number is required.');
+  }
+  if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 50) {
+    throw new HttpError(400, 'Ticket quantity must be between 1 and 50.');
+  }
+  const normalizedGuests = normalizeGuestNames(trimmedName, input.quantity, input.guestNames);
+  if (input.source === 'WALK_IN' && !input.collectPaymentNow) {
+    throw new HttpError(400, 'Walk-in bookings require immediate payment confirmation.');
   }
 
-  const cleanEmail = input.email?.trim() ? input.email.trim().toLowerCase() : null;
-  const customer = await Customer.findOneAndUpdate(
-    { mobileNormalized: mobileNorm },
-    {
-      $set: {
-        fullName: input.fullName.trim(),
-        mobile: input.mobile.trim(),
-        ...(cleanEmail ? { email: cleanEmail } : {}),
+  const event = await Event.findById(input.eventId);
+  if (!event) throw new HttpError(404, 'Event not found.');
+
+  return withEventLock(event._id.toString(), async () => {
+    await assertCapacityAvailable(event, 'PHYSICAL', input.quantity);
+
+    const cleanEmail = input.email?.trim() ? input.email.trim().toLowerCase() : null;
+    const customer = await Customer.findOneAndUpdate(
+      { mobileNormalized: mobileNorm },
+      {
+        $set: {
+          fullName: trimmedName,
+          mobile: input.mobile.trim(),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
+        },
+        $setOnInsert: { mobileNormalized: mobileNorm },
       },
-      $setOnInsert: { mobileNormalized: mobileNorm },
-    },
-    { upsert: true, new: true }
-  );
+      { upsert: true, new: true }
+    );
 
-  const qty = input.ticketCodes.length;
-  const totalAmountInr = qty * event.ticketPriceInr;
-  const seqNum = await nextSequence('booking_ref', 1001);
-  const bookingReference = `FMN-2026-${String(seqNum).padStart(5, '0')}`;
-  const publicAccessToken = generateSecureToken(24);
+    const bookingReference = await allocateBookingReference('PHYSICAL');
+    const publicAccessToken = generateSecureToken(24);
+    const totalAmountInr = input.quantity * event.ticketPriceInr;
+    const payMethod: PaymentMethod = input.paymentMethod ?? 'CASH';
 
-  const booking = await Booking.create({
-    bookingReference,
-    publicAccessToken,
-    eventId: event._id,
-    customerId: customer._id,
-    source: 'PHYSICAL_ASSIGNMENT',
-    ticketType: 'PHYSICAL',
-    quantity: qty,
-    unitPriceInr: event.ticketPriceInr,
-    totalAmountInr,
-    status: input.markPaid ? 'CONFIRMED' : 'PENDING_PAYMENT',
-    paymentStatus: input.markPaid ? 'PAID' : 'PENDING',
-    createdByStaffId: input.staffId,
-    confirmedAt: input.markPaid ? now : null,
+    const booking = await Booking.create({
+      bookingReference,
+      publicAccessToken,
+      eventId: event._id,
+      customerId: customer._id,
+      customerEmail: cleanEmail,
+      source: input.source,
+      ticketType: 'PHYSICAL',
+      quantity: input.quantity,
+      guestNames: normalizedGuests,
+      unitPriceInr: event.ticketPriceInr,
+      totalAmountInr,
+      status: 'PENDING_PAYMENT',
+      paymentStatus: 'PENDING',
+      notes: input.notes?.trim() || null,
+      createdByStaffId: input.staffId,
+    });
+
+    await Payment.create({
+      bookingId: booking._id,
+      idempotencyKey: `desk-${booking._id.toString()}`,
+      paymentMethod: payMethod,
+      amountInr: totalAmountInr,
+      currency: 'INR',
+      status: 'PENDING',
+      transactionReference: input.transactionReference?.trim() || null,
+    });
+
+    if (!input.collectPaymentNow) {
+      await AuditLog.create({
+        actorUserId: input.userId,
+        actorStaffId: input.staffId,
+        action: 'CREATE_PHONE_RESERVATION',
+        entityType: 'bookings',
+        entityId: booking._id.toString(),
+        metadata: { bookingReference, quantity: input.quantity, amountInr: totalAmountInr },
+      });
+
+      return {
+        bookingId: booking._id.toString(),
+        bookingReference,
+        publicAccessToken,
+        status: 'PENDING_PAYMENT' as const,
+        ticketNumbers: [] as string[],
+        receiptNumber: null,
+      };
+    }
+
+    const markHandedOver = input.markHandedOver ?? input.source === 'WALK_IN';
+    try {
+      const confirmRes = await confirmBookingPayment({
+        bookingId: booking._id.toString(),
+        paymentMethod: payMethod,
+        paymentSubMethod: payMethod.toLowerCase(),
+        paymentInstrumentSummary:
+          payMethod === 'CASH'
+            ? `Cash (${input.source === 'WALK_IN' ? 'Walk-in Counter' : 'Phone Settlement'})`
+            : `${payMethod} (${input.source === 'WALK_IN' ? 'Walk-in' : 'Phone'})`,
+        transactionReference: input.transactionReference?.trim() || null,
+        staffId: input.staffId,
+        userId: input.userId,
+        ticketCodes: input.ticketCodes,
+        markHandedOver,
+        handedOverNotes: markHandedOver ? `${input.source} immediate handover` : null,
+        skipLock: true,
+      });
+
+      return {
+        bookingId: booking._id.toString(),
+        bookingReference,
+        publicAccessToken,
+        status: 'CONFIRMED' as const,
+        ticketNumbers: confirmRes.ticketNumbers ?? [],
+        receiptNumber: confirmRes.receiptNumber ?? null,
+        handedOver: markHandedOver,
+      };
+    } catch (err) {
+      // Clean up unconfirmed desk booking/payment if ticket claim fails
+      await Payment.deleteMany({ bookingId: booking._id });
+      await Booking.deleteOne({ _id: booking._id });
+      throw err;
+    }
   });
+}
 
-  await Payment.create({
+export async function markPhysicalPassHandedOver(params: {
+  bookingId: string;
+  ticketIds?: string[];
+  notes?: string | null;
+  staffId: string;
+  userId: string;
+}) {
+  const booking = await Booking.findById(params.bookingId);
+  if (!booking) throw new HttpError(404, 'Booking not found.');
+  if (booking.paymentStatus !== 'PAID' || booking.status !== 'CONFIRMED') {
+    throw new HttpError(409, 'Physical passes can only be handed over after payment confirmation.');
+  }
+  if (booking.ticketType !== 'PHYSICAL') {
+    throw new HttpError(400, 'Only physical ticket bookings support physical handover.');
+  }
+
+  const now = new Date();
+  const filter: Record<string, unknown> = {
     bookingId: booking._id,
-    idempotencyKey: `phys-${booking._id.toString()}`,
-    paymentMethod: input.paymentMethod,
-    amountInr: totalAmountInr,
-    currency: 'INR',
-    status: input.markPaid ? 'PAID' : 'PENDING',
-    transactionReference: input.transactionReference?.trim() || null,
-    verifiedByStaffId: input.markPaid ? input.staffId : null,
-    verifiedAt: input.markPaid ? now : null,
-  });
+    ticketKind: 'PHYSICAL',
+    status: { $in: ['ACTIVE', 'CHECKED_IN'] },
+    handedOver: { $ne: true },
+  };
+  if (params.ticketIds && params.ticketIds.length > 0) {
+    filter._id = { $in: params.ticketIds };
+  }
 
-  await Ticket.updateMany(
-    { _id: { $in: claimedIds } },
-    { $set: { bookingId: booking._id, customerId: customer._id } }
-  );
+  const toHandover = await Ticket.find(filter).select('ticketNumber').lean();
+  if (toHandover.length === 0) {
+    throw new HttpError(409, 'No pending physical passes found for handover on this booking.');
+  }
+
+  await Ticket.updateMany(filter, {
+    $set: {
+      handedOver: true,
+      handedOverAt: now,
+      handedOverByStaffId: params.staffId,
+      handedOverNotes: params.notes?.trim() || null,
+    },
+  });
 
   await AuditLog.create({
-    actorUserId: input.userId,
-    actorStaffId: input.staffId,
-    action: 'ASSIGN_PHYSICAL_TICKETS',
+    actorUserId: params.userId,
+    actorStaffId: params.staffId,
+    action: 'PHYSICAL_PASS_HANDOVER',
     entityType: 'bookings',
     entityId: booking._id.toString(),
-    metadata: { ticketCodes: input.ticketCodes, markPaid: input.markPaid },
+    metadata: {
+      bookingReference: booking.bookingReference,
+      ticketNumbers: toHandover.map((t) => t.ticketNumber),
+      notes: params.notes?.trim() || null,
+    },
   });
 
   return {
-    bookingId: booking._id.toString(),
-    bookingReference,
-    publicAccessToken,
-    assignedCount: qty,
+    handedOverCount: toHandover.length,
+    ticketNumbers: toHandover.map((t) => t.ticketNumber),
   };
 }
 
@@ -255,43 +518,15 @@ export async function markPhysicalDamaged(
 }
 
 /**
- * Safely reissues a CANCELLED physical ticket: rotates qrToken so old cards/photos cannot be scanned!
+ * Security rule: Cancelled ticket IDs are permanently retired and NEVER recycled.
  */
 export async function reissueCancelledPhysicalTicket(
   ticketCode: string,
-  staffId: string,
-  userId: string
-) {
-  const ticket = await Ticket.findOne({ ticketNumber: ticketCode, ticketKind: 'PHYSICAL' });
-  if (!ticket) throw new HttpError(404, 'Physical ticket code not found.');
-  if (ticket.inventoryStatus !== 'CANCELLED') {
-    throw new HttpError(409, 'Only CANCELLED physical tickets can be reissued.');
-  }
-
-  const newQrToken = generateSecureToken(24);
-  ticket.bookingId = null;
-  ticket.customerId = null;
-  ticket.qrToken = newQrToken;
-  ticket.status = 'UNISSUED';
-  ticket.admittedCount = 0;
-  ticket.issuedAt = null;
-  ticket.checkedInAt = null;
-  ticket.inventoryStatus = 'AVAILABLE';
-  ticket.assignedByStaffId = null;
-  ticket.soldAt = null;
-  ticket.cancelledReason = null;
-  ticket.reissueCount = (ticket.reissueCount || 0) + 1;
-  ticket.lastReissuedAt = new Date();
-  await ticket.save();
-
-  await AuditLog.create({
-    actorUserId: userId,
-    actorStaffId: staffId,
-    action: 'REISSUE_CANCELLED_PHYSICAL_TICKET',
-    entityType: 'ticket_inventory',
-    entityId: ticketCode,
-    metadata: { reissueCount: ticket.reissueCount },
-  });
-
-  return { success: true, ticketCode, newQrRotated: true };
+  _staffId: string,
+  _userId: string
+): Promise<never> {
+  throw new HttpError(
+    409,
+    `Ticket ${ticketCode} is permanently cancelled. Cancelled ticket IDs cannot be recycled; assign a new available FLV-0001..FLV-0099 ticket instead.`
+  );
 }

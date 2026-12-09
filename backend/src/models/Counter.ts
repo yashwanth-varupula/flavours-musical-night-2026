@@ -28,3 +28,33 @@ export async function nextSequence(name: string, startAt = 1): Promise<number> {
   );
   return updated.seq;
 }
+
+/**
+ * Atomically increments a counter within [startAt, maxSeq], returning null when exhausted.
+ * Guarantees duplicate-free IDs even under concurrent booking requests.
+ */
+export async function nextBoundedSequence(
+  name: string,
+  startAt: number,
+  maxSeq: number
+): Promise<number | null> {
+  const floor = startAt - 1;
+  const existing = await Counter.findById(name);
+  if (!existing) {
+    try {
+      await Counter.create({ _id: name, seq: floor });
+    } catch {
+      // Ignore concurrent creation race
+    }
+  } else if (existing.seq < floor) {
+    await Counter.updateOne({ _id: name, seq: { $lt: floor } }, { $set: { seq: floor } });
+  }
+
+  const updated = await Counter.findOneAndUpdate(
+    { _id: name, seq: { $lt: maxSeq } },
+    { $inc: { seq: 1 } },
+    { new: true }
+  );
+
+  return updated ? updated.seq : null;
+}

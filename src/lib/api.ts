@@ -1,6 +1,20 @@
 const rawApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+const isLocalBrowser =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-export const API_BASE_URL = (rawApiUrl || 'http://localhost:5000/api').replace(/\/$/, '');
+export function resolveApiBaseUrl(rawUrl?: string, isLocal = false): string {
+  if (isLocal) return 'http://localhost:5000/api';
+  const trimmed = rawUrl?.trim().replace(/\/+$/, '');
+  if (!trimmed) return 'http://localhost:5000/api';
+  return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+}
+
+if (import.meta.env.PROD && !isLocalBrowser && !rawApiUrl) {
+  console.error('VITE_API_URL is not configured for this production build.');
+}
+
+export const API_BASE_URL = resolveApiBaseUrl(rawApiUrl, isLocalBrowser);
 
 const TOKEN_STORAGE_KEY = 'flavours_staff_jwt';
 

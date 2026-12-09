@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "seed": "tsx src/utils/seed.ts",
+    "migrate": "tsx src/utils/migrate.ts",
     "configure:atlas": "node scripts/configure-atlas.mjs",
     "test": "vitest run"
   },
@@ -19,8 +20,10 @@
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
+    "jspdf": "^4.2.1",
     "mongoose": "^8.13.2",
     "nodemailer": "^6.10.0",
+    "qrcode": "^1.5.4",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -30,6 +33,7 @@
     "@types/jsonwebtoken": "^9.0.9",
     "@types/node": "^22.14.0",
     "@types/nodemailer": "^6.4.17",
+    "@types/qrcode": "^1.5.6",
     "@types/supertest": "^6.0.3",
     "mongodb-memory-server": "^10.1.4",
     "supertest": "^7.1.0",

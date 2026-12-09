@@ -23,3 +23,11 @@ export const bookingLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many booking requests from this IP. Please try again later.' },
 });
+
+export const paymentLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many payment requests from this IP. Please try again shortly.' },
+});

@@ -8,7 +8,11 @@ export function EventSettingsPage() {
   const { event, refreshEvent } = useEvent();
 
   const [ticketPrice, setTicketPrice] = useState(event.ticket_price_inr);
+  const [physicalQuota, setPhysicalQuota] = useState(event.physical_ticket_quota);
   const [digitalCapacity, setDigitalCapacity] = useState(event.digital_ticket_capacity);
+  const [overallCapacity, setOverallCapacity] = useState<string>(
+    event.overall_capacity != null ? String(event.overall_capacity) : ''
+  );
   const [isBookingOpen, setIsBookingOpen] = useState(event.is_booking_open);
   const [venueName, setVenueName] = useState(event.venue_name);
   const [venueAddress, setVenueAddress] = useState(event.venue_address);
@@ -25,7 +29,9 @@ export function EventSettingsPage() {
 
   useEffect(() => {
     setTicketPrice(event.ticket_price_inr);
+    setPhysicalQuota(event.physical_ticket_quota);
     setDigitalCapacity(event.digital_ticket_capacity);
+    setOverallCapacity(event.overall_capacity != null ? String(event.overall_capacity) : '');
     setIsBookingOpen(event.is_booking_open);
     setVenueName(event.venue_name);
     setVenueAddress(event.venue_address);
@@ -45,9 +51,14 @@ export function EventSettingsPage() {
     setFeedback(null);
 
     try {
+      const parsedOverall = overallCapacity.trim()
+        ? Math.max(1, parseInt(overallCapacity.trim(), 10) || 0)
+        : null;
       await api.patch(`/events/${event.id}`, {
         ticket_price_inr: ticketPrice,
+        physical_ticket_quota: physicalQuota,
         digital_ticket_capacity: digitalCapacity,
+        overall_capacity: parsedOverall,
         is_booking_open: isBookingOpen,
         venue_name: venueName,
         venue_address: venueAddress,
@@ -117,38 +128,59 @@ export function EventSettingsPage() {
         <h2 className="font-display text-xl font-semibold text-white">
           Ticketing, Venue &amp; Contact
         </h2>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-4">
           <div>
             <label className="block text-xs text-neutral-400">Ticket Price (INR)</label>
             <input
               type="number"
               min={1}
               value={ticketPrice}
-              onChange={(e) => setTicketPrice(Number(e.target.value) || 1559)}
+              onChange={(e) => setTicketPrice(Number(e.target.value) || 1549)}
               className="mt-1 w-full rounded-lg border border-neutral-800 bg-[#0A0A0C] px-3 py-2 text-sm text-white"
             />
           </div>
           <div>
-            <label className="block text-xs text-neutral-400">Digital Ticket Capacity</label>
+            <label className="block text-xs text-neutral-400">Physical Quota (FLV-P)</label>
+            <input
+              type="number"
+              min={0}
+              value={physicalQuota}
+              onChange={(e) => setPhysicalQuota(Math.max(0, Number(e.target.value) || 0))}
+              className="mt-1 w-full rounded-lg border border-neutral-800 bg-[#0A0A0C] px-3 py-2 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-neutral-400">Digital Allocation (FLV-D)</label>
             <input
               type="number"
               min={0}
               value={digitalCapacity}
-              onChange={(e) => setDigitalCapacity(Number(e.target.value) || 0)}
+              onChange={(e) => setDigitalCapacity(Math.max(0, Number(e.target.value) || 0))}
               className="mt-1 w-full rounded-lg border border-neutral-800 bg-[#0A0A0C] px-3 py-2 text-sm text-white"
             />
           </div>
-          <div className="flex items-end pb-2">
-            <label className="flex items-center gap-2 text-sm text-white cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isBookingOpen}
-                onChange={(e) => setIsBookingOpen(e.target.checked)}
-                className="accent-[#D4AF37]"
-              />
-              Public Online Booking Open
-            </label>
+          <div>
+            <label className="block text-xs text-neutral-400">Overall Event Capacity (Optional)</label>
+            <input
+              type="number"
+              min={1}
+              value={overallCapacity}
+              onChange={(e) => setOverallCapacity(e.target.value)}
+              placeholder="No combined cap"
+              className="mt-1 w-full rounded-lg border border-neutral-800 bg-[#0A0A0C] px-3 py-2 text-sm text-white placeholder:text-neutral-600"
+            />
           </div>
+        </div>
+        <div className="pt-1">
+          <label className="inline-flex items-center gap-2 text-sm text-white cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isBookingOpen}
+              onChange={(e) => setIsBookingOpen(e.target.checked)}
+              className="accent-[#D4AF37]"
+            />
+            Public Online Booking Open
+          </label>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">

@@ -11,6 +11,14 @@ import { exportReportPdf } from '../lib/pdf/reportPdf';
 
 describe('PDF Ticket & Report Generation', () => {
   beforeEach(() => {
+    const templateBytes = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/images/digital-ticket-template.jpg')
+    );
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob([templateBytes], { type: 'image/jpeg' }),
+    } as unknown as Response);
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     if (!URL.createObjectURL) {
       Object.defineProperty(URL, 'createObjectURL', {
@@ -53,23 +61,21 @@ describe('PDF Ticket & Report Generation', () => {
     expect(codes.has('FLV-2026-0200')).toBe(true);
   });
 
-  it('generates digital ticket PDF without error', async () => {
+  it('generates multi-ticket personalized horizontal digital ticket PDF without error', async () => {
     await expect(
       generateDigitalTicketsPdf(
         [
           {
-            ticketNumber: 'FLV-D-2026-0001',
+            ticketNumber: 'FLV-0100',
             qrToken: '0123456789abcdef0123456789abcdef0123456789abcdef',
             customerName: 'Sita Devi',
-            bookingReference: 'FMN-2026-01001',
-            unitPriceInr: 1559,
-            restaurantName: DEFAULT_EVENT_CONFIG.restaurant_name,
-            eventTitle: DEFAULT_EVENT_CONFIG.event_title,
-            eventDateLabel: '31 December 2026',
-            doorsOpenTime: DEFAULT_EVENT_CONFIG.doors_open_time,
-            venueName: DEFAULT_EVENT_CONFIG.venue_name,
-            venueAddress: DEFAULT_EVENT_CONFIG.venue_address,
-            contactPhone: DEFAULT_EVENT_CONFIG.contact_phone,
+            bookingReference: 'FMN-0100',
+          },
+          {
+            ticketNumber: 'FLV-0101',
+            qrToken: 'fedcba9876543210fedcba9876543210fedcba9876543210',
+            customerName: 'Very Long Guest Name Exceeding Left Panel Width For Regression Test',
+            bookingReference: 'FMN-0100',
           },
         ],
         'test-digital.pdf'
@@ -83,7 +89,7 @@ describe('PDF Ticket & Report Generation', () => {
         {
           ticketCode: 'FLV-2026-0001',
           qrToken: 'fedcba9876543210fedcba9876543210fedcba9876543210',
-          unitPriceInr: 1559,
+          unitPriceInr: 1549,
         },
         DEFAULT_EVENT_CONFIG,
         { includeStub: true, includeBack: true }
@@ -93,9 +99,9 @@ describe('PDF Ticket & Report Generation', () => {
     await expect(
       generateA4PhysicalTicketSheetPdf(
         [
-          { ticketCode: 'FLV-2026-0001', qrToken: 'tok1'.repeat(12), unitPriceInr: 1559 },
-          { ticketCode: 'FLV-2026-0002', qrToken: 'tok2'.repeat(12), unitPriceInr: 1559 },
-          { ticketCode: 'FLV-2026-0003', qrToken: 'tok3'.repeat(12), unitPriceInr: 1559 },
+          { ticketCode: 'FLV-2026-0001', qrToken: 'tok1'.repeat(12), unitPriceInr: 1549 },
+          { ticketCode: 'FLV-2026-0002', qrToken: 'tok2'.repeat(12), unitPriceInr: 1549 },
+          { ticketCode: 'FLV-2026-0003', qrToken: 'tok3'.repeat(12), unitPriceInr: 1549 },
         ],
         DEFAULT_EVENT_CONFIG,
         { includeStub: true, includeBack: true },
@@ -108,7 +114,7 @@ describe('PDF Ticket & Report Generation', () => {
         title: 'Sales Report',
         subtitle: 'Test',
         headers: ['Date', 'Revenue'],
-        rows: [['2026-12-05', '1559']],
+        rows: [['2026-12-05', '1549']],
         filename: 'test-report.pdf',
       })
     ).not.toThrow();

@@ -24,9 +24,13 @@ async function runSeed() {
     `Event Verified: ${event.restaurantName} — ${event.eventTitle} (${event.eventDate}) | Price: INR ${event.ticketPriceInr}`
   );
 
-  const inventory = await reconcilePhysicalInventory(event._id, event.ticketPriceInr);
+  const inventory = await reconcilePhysicalInventory(
+    event._id,
+    event.ticketPriceInr,
+    event.physicalTicketQuota
+  );
   console.log(
-    `Physical Inventory Reconciled: ${inventory.totalPhysical}/200 total (${inventory.createdNow} created, ${inventory.available} AVAILABLE, ${inventory.sold} SOLD, ${inventory.damaged} DAMAGED, ${inventory.cancelled} CANCELLED, unique IDs=${inventory.uniqueTicketNumbers}, unique QRs=${inventory.uniqueQrTokens})`
+    `Physical Inventory Reconciled: ${inventory.totalPhysical}/${event.physicalTicketQuota} total (${inventory.createdNow} created, ${inventory.available} AVAILABLE, ${inventory.sold} SOLD, ${inventory.damaged} DAMAGED, ${inventory.cancelled} CANCELLED, unique IDs=${inventory.uniqueTicketNumbers}, unique QRs=${inventory.uniqueQrTokens})`
   );
 
   const adminEmail = process.env.SEED_ADMIN_EMAIL?.trim();

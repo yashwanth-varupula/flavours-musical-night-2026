@@ -21,9 +21,10 @@ export const DEFAULT_EVENT_CONFIG: EventRecord = {
   district: 'Krishna District',
   state: 'Andhra Pradesh',
   country: 'India',
-  ticket_price_inr: 1559,
-  physical_ticket_quota: 200,
-  digital_ticket_capacity: 500,
+  ticket_price_inr: 1549,
+  physical_ticket_quota: 99,
+  digital_ticket_capacity: 151,
+  overall_capacity: null,
   food_menu: [
     {
       category: 'Welcome Refreshments',
@@ -87,7 +88,7 @@ export const DEFAULT_EVENT_CONFIG: EventRecord = {
   ],
   faq: [
     {
-      q: 'What is included in the ₹1,559 ticket?',
+      q: 'What is included in the ₹1,549 ticket?',
       a: "Full access to the New Year's Eve Musical Night live performance, welcome mocktail, unlimited gala buffet dinner, desserts, and midnight celebration.",
     },
     {
@@ -96,7 +97,7 @@ export const DEFAULT_EVENT_CONFIG: EventRecord = {
     },
     {
       q: 'Can I buy physical printed tickets at Flavours Restaurant?',
-      a: 'Yes! 200 limited-edition physical tickets (FLV-2026-0001 to FLV-2026-0200) are available at the Flavours Restaurant counter in Gudivada.',
+      a: 'Yes! Limited-edition physical tickets (FLV-0001 to FLV-0099) are available at the Flavours Restaurant counter in Gudivada, or via Pay at Restaurant online reservations.',
     },
     {
       q: 'If I book 4 tickets, do all 4 guests have to enter at the exact same time?',

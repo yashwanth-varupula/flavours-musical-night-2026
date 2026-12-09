@@ -1,12 +1,21 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
 
-export type PaymentMethod = 'UPI' | 'RAZORPAY' | 'CASH' | 'CARD' | 'BANK_TRANSFER';
+export type PaymentMethod =
+  | 'UPI'
+  | 'RAZORPAY'
+  | 'CASH'
+  | 'CARD'
+  | 'BANK_TRANSFER'
+  | 'PAY_AT_RESTAURANT';
 export type PaymentRecordStatus = 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED' | 'CANCELLED';
 
 export interface IPayment extends Document {
   bookingId: Types.ObjectId;
   idempotencyKey: string;
+  receiptNumber: string | null;
   paymentMethod: PaymentMethod;
+  paymentSubMethod: string | null;
+  paymentInstrumentSummary: string | null;
   amountInr: number;
   currency: 'INR';
   status: PaymentRecordStatus;
@@ -18,6 +27,10 @@ export interface IPayment extends Document {
   verifiedByStaffId: Types.ObjectId | null;
   verifiedAt: Date | null;
   rejectionReason: string | null;
+  failureCode: string | null;
+  failureDescription: string | null;
+  cancelledAt: Date | null;
+  refundedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -26,11 +39,14 @@ const paymentSchema = new Schema<IPayment>(
   {
     bookingId: { type: Schema.Types.ObjectId, ref: 'Booking', required: true },
     idempotencyKey: { type: String, required: true, unique: true },
+    receiptNumber: { type: String, default: null },
     paymentMethod: {
       type: String,
-      enum: ['UPI', 'RAZORPAY', 'CASH', 'CARD', 'BANK_TRANSFER'],
+      enum: ['UPI', 'RAZORPAY', 'CASH', 'CARD', 'BANK_TRANSFER', 'PAY_AT_RESTAURANT'],
       required: true,
     },
+    paymentSubMethod: { type: String, default: null },
+    paymentInstrumentSummary: { type: String, default: null },
     amountInr: { type: Number, required: true, min: 1 },
     currency: { type: String, enum: ['INR'], default: 'INR' },
     status: {
@@ -46,12 +62,20 @@ const paymentSchema = new Schema<IPayment>(
     verifiedByStaffId: { type: Schema.Types.ObjectId, ref: 'Staff', default: null },
     verifiedAt: { type: Date, default: null },
     rejectionReason: { type: String, default: null },
+    failureCode: { type: String, default: null },
+    failureDescription: { type: String, default: null },
+    cancelledAt: { type: Date, default: null },
+    refundedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
 
 paymentSchema.index({ bookingId: 1 });
 paymentSchema.index({ status: 1, createdAt: -1 });
+paymentSchema.index(
+  { receiptNumber: 1 },
+  { unique: true, partialFilterExpression: { receiptNumber: { $type: 'string' } } }
+);
 paymentSchema.index(
   { razorpayOrderId: 1 },
   { unique: true, partialFilterExpression: { razorpayOrderId: { $type: 'string' } } }

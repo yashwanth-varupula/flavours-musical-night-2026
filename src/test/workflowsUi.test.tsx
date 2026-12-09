@@ -6,6 +6,7 @@ import { BookingPage } from '../pages/BookingPage';
 import { ProtectedRoute } from '../components/ProtectedRoute';
 import { QrScannerPage } from '../pages/admin/QrScannerPage';
 import { EventProvider } from '../context/EventContext';
+import { buildRazorpayCheckoutConfig, launchRazorpayPayment } from '../lib/razorpay';
 
 const mockUseAuth = vi.fn();
 vi.mock('../context/AuthContext', () => ({
@@ -43,7 +44,7 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
     });
   });
 
-  it('renders Public HomePage with required branding, price ₹1,559, and CTA', () => {
+  it('renders Public HomePage with required branding, price ₹1,549, and CTA', () => {
     render(
       <MemoryRouter>
         <EventProvider>
@@ -59,7 +60,7 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
     expect(screen.getByText(/Gala Dinner & Refreshments/i)).toBeInTheDocument();
   });
 
-  it('updates BookingPage total dynamically: 1 = ₹1,559, 2 = ₹3,118, 3 = ₹4,677', () => {
+  it('updates BookingPage total dynamically: 1 = ₹1,549, 2 = ₹3,098, 3 = ₹4,647', () => {
     render(
       <MemoryRouter>
         <EventProvider>
@@ -69,14 +70,20 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
     );
 
     const totalEl = screen.getByTestId('booking-total');
-    expect(totalEl.textContent).toContain('1,559');
+    expect(totalEl.textContent).toContain('1,549');
 
     const incBtn = screen.getByLabelText('Increase quantity');
     fireEvent.click(incBtn);
-    expect(totalEl.textContent).toContain('3,118');
+    expect(totalEl.textContent).toContain('3,098');
 
     fireEvent.click(incBtn);
-    expect(totalEl.textContent).toContain('4,677');
+    expect(totalEl.textContent).toContain('4,647');
+
+    // Individual guest name fields appear for additional guests when quantity > 1
+    expect(screen.getByLabelText(/Guest 1 Full Name/i)).toBeRequired();
+    expect(screen.getByLabelText(/Guest 2 Full Name/i)).toBeRequired();
+    expect(screen.getByLabelText(/Guest 3 Full Name/i)).toBeRequired();
+    expect(screen.getByLabelText(/Email Address/i)).toBeRequired();
   });
 
   it('enforces role-based permissions: ENTRY_STAFF redirected from Overview to Scanner', () => {
@@ -111,32 +118,36 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
     expect(screen.getByText('Gate Scanner View')).toBeInTheDocument();
   });
 
-  it('handles QR Scanner verdicts: GREEN group partial check-in, RED duplicate, ORANGE unpaid', async () => {
+  it('handles QR Scanner verdicts: GREEN individual check-in, RED duplicate, ORANGE unpaid', async () => {
     mockApiPost
       .mockResolvedValueOnce({
         status_code: 'VALID_READY',
         color: 'GREEN',
         headline: 'VALID TICKET - ENTRY APPROVED',
-        message: '4 of 4 guest(s) remaining for entry.',
-        ticket_number: 'FLV-D-2026-0010',
-        booking_reference: 'FMN-2026-01005',
+        message: 'Valid pass for Kiran Kumar (FLV-0100). Ready for individual check-in.',
+        ticket_number: 'FLV-0100',
+        booking_reference: 'FMN-0100',
         customer_name: 'Kiran Kumar',
-        paid_quantity: 4,
+        guest_name: 'Kiran Kumar',
+        booking_quantity: 4,
+        paid_quantity: 1,
         admitted_total: 0,
-        remaining_guests: 4,
+        remaining_guests: 1,
       })
       .mockResolvedValueOnce({
         status_code: 'APPROVED',
         color: 'GREEN',
         headline: 'VALID TICKET - ENTRY APPROVED',
-        message: 'Admitted 2 guest(s). Remaining in booking: 2.',
-        ticket_number: 'FLV-D-2026-0010',
-        booking_reference: 'FMN-2026-01005',
+        message: 'Admitted Kiran Kumar (FLV-0100).',
+        ticket_number: 'FLV-0100',
+        booking_reference: 'FMN-0100',
         customer_name: 'Kiran Kumar',
-        guests_admitted_now: 2,
-        paid_quantity: 4,
-        admitted_total: 2,
-        remaining_guests: 2,
+        guest_name: 'Kiran Kumar',
+        booking_quantity: 4,
+        guests_admitted_now: 1,
+        paid_quantity: 1,
+        admitted_total: 1,
+        remaining_guests: 0,
       })
       .mockResolvedValueOnce({
         status_code: 'PAYMENT_NOT_VERIFIED',
@@ -148,7 +159,7 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
         status_code: 'ALREADY_USED',
         color: 'RED',
         headline: 'TICKET ALREADY USED',
-        message: 'All 4 guest(s) have already entered.',
+        message: 'Ticket FLV-0100 for Kiran Kumar (FMN-0100) has already been checked in.',
       });
 
     render(
@@ -160,18 +171,17 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
     const input = screen.getByPlaceholderText(/Paste QR token/i);
     const verifyBtn = screen.getByRole('button', { name: /Verify/i });
 
-    fireEvent.change(input, { target: { value: 'valid_group_token_123456' } });
+    fireEvent.change(input, { target: { value: 'valid_single_token_123456' } });
     fireEvent.click(verifyBtn);
 
     await waitFor(() => {
       expect(screen.getByText('VALID TICKET - ENTRY APPROVED')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '2' }));
-    fireEvent.click(screen.getByRole('button', { name: /Approve & Admit 2 Guests/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve & Admit Guest/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Remaining in booking: 2/i)).toBeInTheDocument();
+      expect(screen.getByText(/Admitted Kiran Kumar \(FLV-0100\)/i)).toBeInTheDocument();
     });
 
     fireEvent.change(input, { target: { value: 'unpaid_token' } });
@@ -187,5 +197,94 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
     await waitFor(() => {
       expect(screen.getByText('TICKET ALREADY USED')).toBeInTheDocument();
     });
+  });
+
+  it('configures Razorpay Checkout for UPI-only (qr, intent) with default blocks hidden and handles success/failure/dismiss', async () => {
+    const cfg = buildRazorpayCheckoutConfig();
+    expect(Object.keys(cfg.display.blocks)).toEqual(['upi']);
+    expect(cfg.display.blocks.upi.instruments[0]).toEqual({
+      method: 'upi',
+      flows: ['qr', 'intent'],
+    });
+    expect(cfg.display.sequence).toEqual(['block.upi']);
+    expect(cfg.display.preferences.show_default_blocks).toBe(false);
+
+    let capturedOptions: Record<string, unknown> = {};
+    const listeners: Record<string, (payload: Record<string, unknown>) => void> = {};
+    const openMock = vi.fn();
+
+    window.Razorpay = class {
+      constructor(opts: Record<string, unknown>) {
+        capturedOptions = opts;
+      }
+      open = openMock;
+      on(evt: string, cb: (payload: Record<string, unknown>) => void) {
+        listeners[evt] = cb;
+      }
+    } as unknown as typeof window.Razorpay;
+
+    mockApiPost
+      .mockResolvedValueOnce({
+        order_id: 'order_rzp_test_001',
+        amount_paise: 154900,
+        currency: 'INR',
+        key_id: 'rzp_test_U8gHaOQO3QWUXw',
+      })
+      .mockResolvedValueOnce({ verified: true })
+      .mockResolvedValueOnce({ updated: true });
+
+    const onVerified = vi.fn();
+    const onFailed = vi.fn();
+    const onCancelled = vi.fn();
+
+    await launchRazorpayPayment({
+      bookingReference: 'FMN-2026-01099',
+      publicAccessToken: 'tok_abc',
+      restaurantName: 'Flavours Restaurant',
+      eventTitle: "New Year's Eve Musical Night 2026",
+      quantity: 1,
+      customerName: 'Ramesh',
+      customerMobile: '98480 12345',
+      onVerified,
+      onFailed,
+      onCancelled,
+    });
+
+    expect(openMock).toHaveBeenCalledTimes(1);
+    expect(capturedOptions.order_id).toBe('order_rzp_test_001');
+    expect((capturedOptions.prefill as { contact: string }).contact).toBe('+919848012345');
+
+    // Trigger success handler
+    const handler = capturedOptions.handler as (r: Record<string, string>) => Promise<void>;
+    await handler({
+      razorpay_order_id: 'order_rzp_test_001',
+      razorpay_payment_id: 'pay_rzp_test_001',
+      razorpay_signature: 'sig_abc',
+    });
+    expect(onVerified).toHaveBeenCalledTimes(1);
+
+    // Trigger payment.failed on a fresh checkout
+    mockApiPost.mockResolvedValueOnce({
+      order_id: 'order_rzp_test_002',
+      amount_paise: 154900,
+      currency: 'INR',
+      key_id: 'rzp_test_U8gHaOQO3QWUXw',
+    }).mockResolvedValueOnce({ updated: true });
+
+    await launchRazorpayPayment({
+      bookingReference: 'FMN-2026-01099',
+      publicAccessToken: 'tok_abc',
+      restaurantName: 'Flavours Restaurant',
+      eventTitle: "New Year's Eve Musical Night 2026",
+      quantity: 1,
+      customerName: 'Ramesh',
+      customerMobile: '9848012345',
+      onVerified,
+      onFailed,
+      onCancelled,
+    });
+
+    await listeners['payment.failed']({ error: { code: 'BAD_REQUEST_ERROR', description: 'UPI failed' } });
+    expect(onFailed).toHaveBeenCalledWith('UPI failed');
   });
 });

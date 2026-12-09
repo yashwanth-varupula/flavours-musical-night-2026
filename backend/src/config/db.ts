@@ -9,6 +9,7 @@ import { Payment } from '../models/Payment.js';
 import { Staff } from '../models/Staff.js';
 import { Ticket } from '../models/Ticket.js';
 import { User } from '../models/User.js';
+import { WebhookEvent } from '../models/WebhookEvent.js';
 import { env } from './env.js';
 
 let listenersBound = false;
@@ -61,6 +62,7 @@ export async function ensureDatabaseInitialized(): Promise<string[]> {
     EntryLog,
     AuditLog,
     Counter,
+    WebhookEvent,
   ];
 
   const initialized: string[] = [];

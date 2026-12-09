@@ -12,7 +12,15 @@ import {
 
 export async function listPhysicalInventory(_req: Request, res: Response, next: NextFunction) {
   try {
-    const tickets = await Ticket.find({ ticketKind: 'PHYSICAL' }).sort({ serialNumber: 1 }).lean();
+    const [tickets, archivedCount] = await Promise.all([
+      Ticket.find({
+        ticketKind: 'PHYSICAL',
+        inventoryStatus: { $ne: 'ARCHIVED' },
+      })
+        .sort({ serialNumber: 1, ticketNumber: 1 })
+        .lean(),
+      Ticket.countDocuments({ ticketKind: 'PHYSICAL', inventoryStatus: 'ARCHIVED' }),
+    ]);
     const customerIds = tickets.map((t) => t.customerId).filter(Boolean);
     const bookingIds = tickets.map((t) => t.bookingId).filter(Boolean);
 
@@ -25,6 +33,7 @@ export async function listPhysicalInventory(_req: Request, res: Response, next: 
     const bMap = new Map(bookings.map((b) => [b._id.toString(), b]));
 
     res.json({
+      archived_legacy_count: archivedCount,
       items: tickets.map((t) => {
         const c = t.customerId ? cMap.get(t.customerId.toString()) : null;
         const b = t.bookingId ? bMap.get(t.bookingId.toString()) : null;
@@ -40,16 +49,21 @@ export async function listPhysicalInventory(_req: Request, res: Response, next: 
           assigned_customer_id: t.customerId?.toString() ?? null,
           assigned_booking_id: t.bookingId?.toString() ?? null,
           sold_at: t.soldAt ? t.soldAt.toISOString() : null,
+          handed_over: Boolean(t.handedOver),
+          handed_over_at: t.handedOverAt ? t.handedOverAt.toISOString() : null,
+          handed_over_notes: t.handedOverNotes ?? null,
           damaged_reason: t.damagedReason,
           cancelled_reason: t.cancelledReason,
           reissue_count: t.reissueCount,
           last_reissued_at: t.lastReissuedAt ? t.lastReissuedAt.toISOString() : null,
+          is_legacy: Boolean(t.isLegacy),
           ticket: {
             id: t._id.toString(),
             ticket_number: t.ticketNumber,
             event_id: t.eventId.toString(),
             booking_id: t.bookingId?.toString() ?? null,
             customer_id: t.customerId?.toString() ?? null,
+            guest_name: t.guestName ?? c?.fullName ?? null,
             ticket_kind: t.ticketKind,
             qr_token: t.qrToken,
             unit_price_inr: t.unitPriceInr,
@@ -131,9 +145,11 @@ export async function assignPhysicalTicketsController(
       fullName: body.full_name,
       mobile: body.mobile,
       email: body.email ?? null,
+      guestNames: body.guest_names ?? null,
       paymentMethod: body.payment_method,
       transactionReference: body.transaction_reference ?? null,
       markPaid: body.mark_paid,
+      markHandedOver: Boolean(body.mark_handed_over),
       staffId: req.auth!.staffId,
       userId: req.auth!.userId,
     });
@@ -142,6 +158,7 @@ export async function assignPhysicalTicketsController(
       booking_reference: result.bookingReference,
       public_access_token: result.publicAccessToken,
       assigned_count: result.assignedCount,
+      receipt_number: result.receiptNumber ?? null,
     });
   } catch (err) {
     next(err);

@@ -3,6 +3,7 @@ export function StatusBadge({ status }: { status: string }) {
     PAID: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
     CONFIRMED: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
     ACTIVE: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+    SENT: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
     AVAILABLE: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
     APPROVED: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
 
@@ -16,6 +17,8 @@ export function StatusBadge({ status }: { status: string }) {
 
     FAILED: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
     CANCELLED: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+    EXPIRED: 'border-neutral-600 bg-neutral-800 text-neutral-400',
+    ARCHIVED: 'border-neutral-700 bg-neutral-900 text-neutral-500',
     DAMAGED: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
     VOID: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
     REFUNDED: 'border-purple-500/40 bg-purple-500/15 text-purple-300',

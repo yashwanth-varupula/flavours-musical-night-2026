@@ -10,15 +10,9 @@ import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminLayout } from './pages/admin/AdminLayout';
 import { OverviewPage } from './pages/admin/OverviewPage';
 import { BookingsPage } from './pages/admin/BookingsPage';
-import { CustomersPage } from './pages/admin/CustomersPage';
-import { PhysicalInventoryPage } from './pages/admin/PhysicalInventoryPage';
-import { DigitalTicketsPage } from './pages/admin/DigitalTicketsPage';
+import { AddBookingPage } from './pages/admin/AddBookingPage';
 import { PaymentsPage } from './pages/admin/PaymentsPage';
-import { QrScannerPage } from './pages/admin/QrScannerPage';
-import { EntryManagementPage } from './pages/admin/EntryManagementPage';
-import { ReportsPage } from './pages/admin/ReportsPage';
-import { EventSettingsPage } from './pages/admin/EventSettingsPage';
-import { StaffManagementPage } from './pages/admin/StaffManagementPage';
+import { TicketsPage } from './pages/admin/TicketsPage';
 
 export function App() {
   return (
@@ -35,7 +29,7 @@ export function App() {
             {/* Staff & Admin Auth */}
             <Route path="/admin/login" element={<AdminLoginPage />} />
 
-            {/* Protected Staff Dashboard */}
+            {/* Protected Staff Dashboard — 5 Core Sections */}
             <Route
               path="/admin"
               element={
@@ -61,26 +55,10 @@ export function App() {
                 }
               />
               <Route
-                path="customers"
+                path="add-booking"
                 element={
                   <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER']}>
-                    <CustomersPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="inventory"
-                element={
-                  <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER']}>
-                    <PhysicalInventoryPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="digital-tickets"
-                element={
-                  <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER']}>
-                    <DigitalTicketsPage />
+                    <AddBookingPage />
                   </ProtectedRoute>
                 }
               />
@@ -93,45 +71,28 @@ export function App() {
                 }
               />
               <Route
+                path="tickets"
+                element={
+                  <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER', 'ENTRY_STAFF']}>
+                    <TicketsPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Clean redirects for legacy routes & ENTRY_STAFF default */}
+              <Route
                 path="scanner"
                 element={
                   <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER', 'ENTRY_STAFF']}>
-                    <QrScannerPage />
+                    <TicketsPage />
                   </ProtectedRoute>
                 }
               />
-              <Route
-                path="entry"
-                element={
-                  <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER', 'ENTRY_STAFF']}>
-                    <EntryManagementPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="reports"
-                element={
-                  <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'MANAGER']}>
-                    <ReportsPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="settings"
-                element={
-                  <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                    <EventSettingsPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="staff"
-                element={
-                  <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                    <StaffManagementPage />
-                  </ProtectedRoute>
-                }
-              />
+              <Route path="desk" element={<Navigate to="/admin/add-booking" replace />} />
+              <Route path="inventory" element={<Navigate to="/admin/tickets" replace />} />
+              <Route path="digital-tickets" element={<Navigate to="/admin/tickets" replace />} />
+              <Route path="ticket-tracking" element={<Navigate to="/admin/tickets" replace />} />
+              <Route path="*" element={<Navigate to="/admin" replace />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

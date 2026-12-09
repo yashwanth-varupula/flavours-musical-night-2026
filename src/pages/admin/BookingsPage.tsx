@@ -6,15 +6,16 @@ import {
   Ban,
   Download,
   Eye,
+  Mail,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useEvent } from '../../context/EventContext';
-import { api } from '../../lib/api';
+import { API_BASE_URL, api, getAuthToken } from '../../lib/api';
 import { formatEventDate, formatINR, formatISTDateTime } from '../../lib/formatters';
 import { generateDigitalTicketsPdf } from '../../lib/pdf/digitalTicketPdf';
-import type { BookingRecord, PaymentStatus } from '../../types/database';
+import type { BookingRecord, PaymentStatus, TicketRecord } from '../../types/database';
 
 export function BookingsPage() {
   const { event } = useEvent();
@@ -51,7 +52,7 @@ export function BookingsPage() {
         b.booking_reference.toLowerCase().includes(q) ||
         (b.customer?.full_name ?? '').toLowerCase().includes(q) ||
         (b.customer?.mobile ?? '').toLowerCase().includes(q) ||
-        (b.customer?.email ?? '').toLowerCase().includes(q)
+        (b.customer_email ?? b.customer?.email ?? '').toLowerCase().includes(q)
       );
     });
   }, [bookings, search, paymentFilter]);
@@ -104,32 +105,92 @@ export function BookingsPage() {
     }
   };
 
-  const handleDownloadTickets = async (b: BookingRecord) => {
-    const activeTickets = (b.tickets ?? []).filter(
-      (t) => t.status === 'ACTIVE' || t.status === 'CHECKED_IN'
-    );
+  const handleDownloadTickets = async (b: BookingRecord, singleTicket?: TicketRecord) => {
+    const activeTickets = singleTicket
+      ? [singleTicket]
+      : (b.tickets ?? []).filter((t) => t.status === 'ACTIVE' || t.status === 'CHECKED_IN');
     if (activeTickets.length === 0) {
       setFeedback('No active tickets issued for this booking yet.');
       return;
     }
-    await generateDigitalTicketsPdf(
-      activeTickets.map((t) => ({
-        ticketNumber: t.ticket_number,
-        qrToken: t.qr_token,
-        customerName: b.customer?.full_name ?? 'Guest',
-        bookingReference: b.booking_reference,
-        unitPriceInr: t.unit_price_inr,
-        restaurantName: event.restaurant_name,
-        eventTitle: event.event_title,
-        eventDateLabel: formatEventDate(event.event_date),
-        doorsOpenTime: event.doors_open_time,
-        venueName: event.venue_name,
-        venueAddress: event.venue_address,
-        contactPhone: event.contact_phone,
-        entryInstructions: event.entry_instructions,
-      })),
-      `${b.booking_reference}-Tickets.pdf`
-    );
+
+    const filename = singleTicket
+      ? `${singleTicket.ticket_number}.pdf`
+      : `${b.booking_reference}-Tickets.pdf`;
+    const querySuffix = singleTicket ? `?ticketId=${encodeURIComponent(singleTicket.id)}` : '';
+
+    setBusyId(b.id);
+    setFeedback(null);
+    try {
+      const token = getAuthToken();
+      if (token) {
+        const res = await fetch(`${API_BASE_URL}/bookings/${b.id}/tickets-pdf${querySuffix}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          return;
+        }
+      }
+
+      await generateDigitalTicketsPdf(
+        activeTickets.map((t) => ({
+          ticketNumber: t.ticket_number,
+          qrToken: t.qr_token,
+          customerName: t.guest_name || b.customer?.full_name || 'Guest',
+          bookingReference: b.booking_reference,
+          unitPriceInr: t.unit_price_inr,
+          restaurantName: event.restaurant_name,
+          eventTitle: event.event_title,
+          eventDateLabel: formatEventDate(event.event_date),
+          doorsOpenTime: event.doors_open_time,
+          venueName: event.venue_name,
+          venueAddress: event.venue_address,
+          contactPhone: event.contact_phone,
+          entryInstructions: event.entry_instructions,
+        })),
+        filename
+      );
+    } catch (err) {
+      setFeedback(`Error downloading PDF: ${(err as Error).message}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResendEmail = async (b: BookingRecord) => {
+    const targetEmail = b.customer_email || b.customer?.email || '';
+    if (!targetEmail) {
+      setFeedback(`No email address is recorded for ${b.booking_reference}.`);
+      return;
+    }
+    setBusyId(b.id);
+    setFeedback(null);
+    try {
+      await api.post(`/bookings/${b.id}/resend-email`, {
+        app_origin: window.location.origin,
+      });
+      setFeedback(`Ticket PDF email sent to ${targetEmail} for ${b.booking_reference}.`);
+      const res = await api.get<{ bookings: BookingRecord[] }>('/bookings');
+      setBookings(res.bookings);
+      if (selected?.id === b.id) {
+        const updated = res.bookings.find((item) => item.id === b.id) ?? null;
+        setSelected(updated);
+      }
+    } catch (err) {
+      setFeedback(`Email resend failed: ${(err as Error).message}`);
+      await loadBookings();
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
@@ -193,6 +254,7 @@ export function BookingsPage() {
                 <th className="px-4 py-3.5">Type / Qty</th>
                 <th className="px-4 py-3.5">Amount</th>
                 <th className="px-4 py-3.5">Payment</th>
+                <th className="px-4 py-3.5">Email Status</th>
                 <th className="px-4 py-3.5">Created</th>
                 <th className="px-4 py-3.5 text-right">Actions</th>
               </tr>
@@ -200,12 +262,15 @@ export function BookingsPage() {
             <tbody className="divide-y divide-neutral-800/80">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-neutral-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-neutral-500">
                     {loading ? 'Loading bookings...' : 'No matching bookings found.'}
                   </td>
                 </tr>
               ) : (
-                filtered.map((b) => (
+                filtered.map((b) => {
+                  const customerEmail = b.customer_email || b.customer?.email || null;
+                  const emailStatus = b.email_delivery_status ?? 'PENDING';
+                  return (
                   <tr key={b.id} className="hover:bg-[#1C1C22]/50">
                     <td className="px-4 py-3.5 font-mono-code font-semibold text-[#D4AF37]">
                       {b.booking_reference}
@@ -213,6 +278,9 @@ export function BookingsPage() {
                     <td className="px-4 py-3.5">
                       <p className="font-medium text-white">{b.customer?.full_name}</p>
                       <p className="text-xs text-neutral-400">{b.customer?.mobile}</p>
+                      {customerEmail && (
+                        <p className="text-xs text-neutral-400 break-all">{customerEmail}</p>
+                      )}
                     </td>
                     <td className="px-4 py-3.5 text-neutral-300">
                       {b.ticket_type} • <strong>{b.quantity}</strong>
@@ -226,6 +294,20 @@ export function BookingsPage() {
                         <span className="text-[11px] text-neutral-500">
                           {b.payments?.[0]?.payment_method ?? '—'}
                         </span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-col gap-1 items-start">
+                        <StatusBadge status={emailStatus} />
+                        {b.email_sent_at ? (
+                          <span className="text-[11px] text-neutral-500">
+                            {formatISTDateTime(b.email_sent_at)}
+                          </span>
+                        ) : b.email_error ? (
+                          <span className="text-[11px] text-rose-400 max-w-[160px] truncate" title={b.email_error}>
+                            {b.email_error}
+                          </span>
+                        ) : null}
                       </div>
                     </td>
                     <td className="px-4 py-3.5 text-xs text-neutral-400">
@@ -264,14 +346,26 @@ export function BookingsPage() {
                           </>
                         )}
                         {b.payment_status === 'PAID' && (
-                          <button
-                            type="button"
-                            title="Download Tickets PDF"
-                            onClick={() => handleDownloadTickets(b)}
-                            className="rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-1.5 text-[#D4AF37] hover:bg-[#D4AF37]/20"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              title="Resend Ticket Email"
+                              disabled={busyId === b.id || !customerEmail}
+                              onClick={() => handleResendEmail(b)}
+                              className="rounded-md border border-sky-500/40 bg-sky-500/10 p-1.5 text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
+                            >
+                              <Mail className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Download Tickets PDF"
+                              disabled={busyId === b.id}
+                              onClick={() => handleDownloadTickets(b)}
+                              className="rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-1.5 text-[#D4AF37] hover:bg-[#D4AF37]/20"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
                         {b.status !== 'CANCELLED' && (
                           <button
@@ -287,7 +381,8 @@ export function BookingsPage() {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -320,19 +415,63 @@ export function BookingsPage() {
                 <p className="text-xs text-neutral-500">Customer</p>
                 <p className="font-medium text-white">{selected.customer?.full_name}</p>
                 <p className="text-xs text-neutral-400">{selected.customer?.mobile}</p>
-                {selected.customer?.email && (
-                  <p className="text-xs text-neutral-400">{selected.customer.email}</p>
+                {(selected.customer_email || selected.customer?.email) && (
+                  <p className="text-xs text-neutral-300 break-all">
+                    {selected.customer_email || selected.customer?.email}
+                  </p>
                 )}
               </div>
               <div>
                 <p className="text-xs text-neutral-500">Order Status</p>
-                <div className="mt-1 flex gap-2">
+                <div className="mt-1 flex flex-wrap gap-2">
                   <StatusBadge status={selected.status} />
                   <StatusBadge status={selected.payment_status} />
                 </div>
                 <p className="mt-2 text-xs text-neutral-400">
                   Source: {selected.source} • Amount: {formatINR(selected.total_amount_inr)}
                 </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-neutral-800 bg-[#0A0A0C] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs text-neutral-500">Email Delivery Status</p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <StatusBadge status={selected.email_delivery_status ?? 'PENDING'} />
+                    {selected.email_sent_at && (
+                      <span className="text-xs text-neutral-400">
+                        Sent {formatISTDateTime(selected.email_sent_at)}
+                      </span>
+                    )}
+                  </div>
+                  {selected.email_error && (
+                    <p className="mt-1.5 text-xs text-rose-400">Error: {selected.email_error}</p>
+                  )}
+                </div>
+
+                {selected.payment_status === 'PAID' && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={busyId === selected.id || !(selected.customer_email || selected.customer?.email)}
+                      onClick={() => handleResendEmail(selected)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
+                    >
+                      <Mail className="h-3.5 w-3.5" />
+                      Resend Ticket Email
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === selected.id}
+                      onClick={() => handleDownloadTickets(selected)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-bold text-[#0A0A0C] hover:bg-[#F0D78C] disabled:opacity-40"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download PDF
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -347,13 +486,33 @@ export function BookingsPage() {
                   selected.tickets?.map((t) => (
                     <div
                       key={t.id}
-                      className="flex items-center justify-between rounded-lg border border-neutral-800 bg-[#0A0A0C] px-3.5 py-2.5 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-[#0A0A0C] px-3.5 py-2.5 text-xs"
                     >
-                      <span className="font-mono-code font-semibold text-white">
-                        {t.ticket_number}
-                      </span>
-                      <span className="text-neutral-400">Admitted: {t.admitted_count}/1</span>
-                      <StatusBadge status={t.status} />
+                      <div>
+                        <span className="font-mono-code font-semibold text-[#D4AF37]">
+                          {t.ticket_number}
+                        </span>
+                        <p className="mt-0.5 text-white font-medium">
+                          {t.guest_name || selected.customer?.full_name || 'Guest'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-neutral-400">
+                          {t.admitted_count > 0 ? 'Entered (1/1)' : 'Ready (0/1)'}
+                        </span>
+                        <StatusBadge status={t.status} />
+                        {(t.status === 'ACTIVE' || t.status === 'CHECKED_IN') && (
+                          <button
+                            type="button"
+                            title={`Download ${t.ticket_number} PDF`}
+                            disabled={busyId === selected.id}
+                            onClick={() => handleDownloadTickets(selected, t)}
+                            className="rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-1.5 text-[#D4AF37] hover:bg-[#D4AF37]/20"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))
                 )}

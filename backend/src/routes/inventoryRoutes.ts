@@ -38,9 +38,11 @@ router.post(
       full_name: z.string().trim().min(2),
       mobile: z.string().trim().min(10),
       email: z.string().email().nullable().optional().or(z.literal('')),
+      guest_names: z.array(z.string().trim().min(2)).min(1).max(50).optional(),
       payment_method: z.enum(['CASH', 'UPI', 'CARD', 'BANK_TRANSFER']),
       transaction_reference: z.string().nullable().optional(),
       mark_paid: z.boolean(),
+      mark_handed_over: z.boolean().optional(),
     })
   ),
   assignPhysicalTicketsController

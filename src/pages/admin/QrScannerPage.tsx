@@ -234,7 +234,7 @@ export function QrScannerPage() {
             </button>
           </div>
 
-          {(result.ticket_number || result.customer_name) && (
+          {(result.ticket_number || result.customer_name || result.guest_name) && (
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-black/35 p-4 text-xs">
               <div>
                 <span className="opacity-70">Ticket ID</span>
@@ -248,12 +248,17 @@ export function QrScannerPage() {
               </div>
               <div>
                 <span className="opacity-70">Guest Name</span>
-                <p className="font-semibold text-sm">{result.customer_name ?? '—'}</p>
+                <p className="font-semibold text-sm">
+                  {result.guest_name ?? result.customer_name ?? '—'}
+                </p>
               </div>
               <div>
-                <span className="opacity-70">Group Check-In</span>
+                <span className="opacity-70">Ticket Check-In</span>
                 <p className="font-semibold text-sm">
-                  {result.admitted_total ?? 0} / {result.paid_quantity ?? 1} Admitted
+                  {result.admitted_total ?? 0} / 1 Admitted
+                  {result.booking_quantity && result.booking_quantity > 1
+                    ? ` (Booking of ${result.booking_quantity})`
+                    : ''}
                 </p>
               </div>
             </div>
@@ -261,46 +266,9 @@ export function QrScannerPage() {
 
           {result.status_code === 'VALID_READY' && (result.remaining_guests ?? 0) > 0 && (
             <div className="rounded-xl bg-black/40 p-4 space-y-3 border border-emerald-400/30">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="flex items-center gap-2 text-sm font-medium">
-                  <Users className="h-4 w-4 text-emerald-400" />
-                  Guests Entering Now (Max {result.remaining_guests}):
-                </label>
-                <div className="flex items-center gap-2">
-                  {Array.from({ length: Math.min(result.remaining_guests ?? 1, 6) }).map(
-                    (_, idx) => {
-                      const n = idx + 1;
-                      return (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => setAdmitCount(n)}
-                          className={`h-9 w-9 rounded-lg font-bold text-sm ${
-                            admitCount === n
-                              ? 'bg-emerald-400 text-black'
-                              : 'bg-black/50 text-white border border-emerald-500/40'
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      );
-                    }
-                  )}
-                  {(result.remaining_guests ?? 0) > 6 && (
-                    <input
-                      type="number"
-                      min={1}
-                      max={result.remaining_guests}
-                      value={admitCount}
-                      onChange={(e) =>
-                        setAdmitCount(
-                          Math.max(1, Math.min(result.remaining_guests ?? 1, Number(e.target.value) || 1))
-                        )
-                      }
-                      className="h-9 w-16 rounded-lg bg-black/50 border border-emerald-500/40 text-center text-sm"
-                    />
-                  )}
-                </div>
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Users className="h-4 w-4 text-emerald-400" />
+                Individual Guest Pass (1 Ticket = 1 Guest Entry)
               </div>
 
               <button
@@ -309,9 +277,7 @@ export function QrScannerPage() {
                 onClick={handleAdmit}
                 className="w-full rounded-xl bg-emerald-400 py-3.5 text-sm font-bold uppercase tracking-wider text-black hover:bg-emerald-300 disabled:opacity-50"
               >
-                {verifying
-                  ? 'Confirming Entry...'
-                  : `Approve & Admit ${admitCount} Guest${admitCount > 1 ? 's' : ''}`}
+                {verifying ? 'Confirming Entry...' : 'Approve & Admit Guest'}
               </button>
             </div>
           )}

@@ -7,9 +7,14 @@ Production-ready event ticketing, physical inventory, payment verification, QR g
 - **Backend**: Node.js, Express.js, MongoDB Atlas / Mongoose, JWT Authentication, bcrypt password hashing, Helmet, CORS, Express Rate Limit, Zod validation
 
 ## Key Specifications
-- **Ticket Price:** ₹1,559 per person (INR, `Asia/Kolkata`)
-- **Physical Ticket Series:** `FLV-2026-0001` to `FLV-2026-0200` (200 unique passes, 6 × 2.5 in, 300 GSM recommended, 3mm bleed & crop marks, optional detachable counterfoil stub, duplex back)
-- **Digital Tickets:** `FLV-D-2026-0001+` generated upon verified payment, downloadable PDF, SMTP email delivery, WhatsApp shareable pass URL (`/ticket/:qrToken`)
+- **Ticket Price:** ₹1,549 per person (INR, `Asia/Kolkata`)
+- **Booking References:**
+  - Restaurant / Walk-in / Phone / Pay-at-Restaurant: `FMN-0001` through `FMN-0099`
+  - Online bookings: `FMN-0100` through `FMN-0250`
+  - One shared Booking Reference per booking regardless of ticket quantity
+- **Ticket IDs (1 unique Ticket ID + QR + Guest Name per guest):**
+  - Physical Tickets: `FLV-0001` through `FLV-0099` (99 quota)
+  - Online Tickets: `FLV-0100` through `FLV-0250` (151 capacity), generated upon verified payment with separate personalized PDF email attachments per guest, `/ticket/:qrToken` pass view, and independent per-guest QR validation
 - **Security:** Helmet, CORS, rate limiting, Zod validation, bcrypt password hashing, JWT role-based auth (`SUPER_ADMIN`, `MANAGER`, `ENTRY_STAFF`), server-side Razorpay HMAC-SHA256 signature & webhook verification, idempotent payments, atomic conditional MongoDB check-in preventing concurrent duplicate scans.
 
 ## Setup Instructions

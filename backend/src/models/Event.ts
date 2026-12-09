@@ -19,6 +19,7 @@ export interface IEvent extends Document {
   ticketPriceInr: number;
   physicalTicketQuota: number;
   digitalTicketCapacity: number;
+  overallCapacity: number | null;
   foodMenu: Array<{ category: string; items: string[] }>;
   highlights: Array<{ title: string; description: string }>;
   termsAndConditions: string[];
@@ -58,9 +59,10 @@ const eventSchema = new Schema<IEvent>(
     district: { type: String, default: 'Krishna District' },
     state: { type: String, default: 'Andhra Pradesh' },
     country: { type: String, default: 'India' },
-    ticketPriceInr: { type: Number, default: 1559, min: 1 },
-    physicalTicketQuota: { type: Number, default: 200, min: 200, max: 200 },
-    digitalTicketCapacity: { type: Number, default: 500, min: 0 },
+    ticketPriceInr: { type: Number, default: 1549, min: 1 },
+    physicalTicketQuota: { type: Number, default: 99, min: 0 },
+    digitalTicketCapacity: { type: Number, default: 151, min: 0 },
+    overallCapacity: { type: Number, default: null, min: 0 },
     foodMenu: { type: [{ category: String, items: [String] }], default: [] },
     highlights: { type: [{ title: String, description: String }], default: [] },
     termsAndConditions: { type: [String], default: [] },
