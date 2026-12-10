@@ -67,6 +67,14 @@ describe('Pricing, Formatting & Token Helpers', () => {
     expect(resolveApiBaseUrl('https://flavours-api.onrender.com/api', true)).toBe(
       'http://localhost:5000/api'
     );
+    expect(resolveApiBaseUrl(undefined, { isLocal: false, isProd: true })).toBe('');
+    expect(resolveApiBaseUrl('http://localhost:5000/api', { isLocal: false, isProd: true })).toBe('');
+    expect(
+      resolveApiBaseUrl('https://flavours-musical-night-2026.onrender.com/api', {
+        isLocal: false,
+        isProd: true,
+      })
+    ).toBe('https://flavours-musical-night-2026.onrender.com/api');
   });
 
   it('generates PNG QR data URL for non-guessable token', async () => {

@@ -3,18 +3,58 @@ const isLocalBrowser =
   typeof window !== 'undefined' &&
   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-export function resolveApiBaseUrl(rawUrl?: string, isLocal = false): string {
-  if (isLocal) return 'http://localhost:5000/api';
+export interface ResolveApiOptions {
+  isLocal?: boolean;
+  isProd?: boolean;
+}
+
+export function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url.trim());
+}
+
+export function resolveApiBaseUrl(
+  rawUrl?: string,
+  isLocalOrOpts: boolean | ResolveApiOptions = false
+): string {
+  const opts =
+    typeof isLocalOrOpts === 'boolean'
+      ? { isLocal: isLocalOrOpts, isProd: import.meta.env.PROD }
+      : { isLocal: Boolean(isLocalOrOpts.isLocal), isProd: Boolean(isLocalOrOpts.isProd) };
+
   const trimmed = rawUrl?.trim().replace(/\/+$/, '');
-  if (!trimmed) return 'http://localhost:5000/api';
+
+  // Production builds must use VITE_API_URL and never fall back to localhost
+  if (opts.isProd) {
+    if (!trimmed || isLocalhostUrl(trimmed)) {
+      return '';
+    }
+    return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+  }
+
+  if (opts.isLocal) {
+    return 'http://localhost:5000/api';
+  }
+
+  if (!trimmed) {
+    return 'http://localhost:5000/api';
+  }
   return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
 }
 
-if (import.meta.env.PROD && !isLocalBrowser && !rawApiUrl) {
-  console.error('VITE_API_URL is not configured for this production build.');
-}
+export const API_BASE_URL = resolveApiBaseUrl(rawApiUrl, {
+  isLocal: isLocalBrowser,
+  isProd: import.meta.env.PROD,
+});
 
-export const API_BASE_URL = resolveApiBaseUrl(rawApiUrl, isLocalBrowser);
+export const API_CONFIG_ERROR: string | null = !API_BASE_URL
+  ? rawApiUrl && isLocalhostUrl(rawApiUrl)
+    ? 'Production build error: VITE_API_URL cannot point to localhost. Set VITE_API_URL to your Render backend URL and redeploy.'
+    : 'Production build error: VITE_API_URL is not configured. Set VITE_API_URL in Cloudflare Pages Environment Variables and redeploy.'
+  : null;
+
+if (API_CONFIG_ERROR) {
+  console.error(API_CONFIG_ERROR);
+}
 
 const TOKEN_STORAGE_KEY = 'flavours_staff_jwt';
 
@@ -38,6 +78,10 @@ async function request<T>(
   body?: unknown,
   options?: { auth?: boolean }
 ): Promise<T> {
+  if (API_CONFIG_ERROR || !API_BASE_URL) {
+    throw new Error(API_CONFIG_ERROR ?? 'Backend API URL (VITE_API_URL) is not configured.');
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };

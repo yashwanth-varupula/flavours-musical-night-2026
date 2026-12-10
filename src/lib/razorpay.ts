@@ -91,6 +91,10 @@ export async function launchRazorpayPayment(params: RazorpayCheckoutParams): Pro
     { auth: false }
   );
 
+  if (!orderData?.order_id || !orderData?.key_id) {
+    throw new Error('Unable to create Razorpay payment order from backend.');
+  }
+
   let settled = false;
   const cleanEmail = params.customerEmail?.trim();
 

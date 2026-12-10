@@ -1,12 +1,20 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { HomePage } from '../pages/HomePage';
 import { BookingPage } from '../pages/BookingPage';
+import { ConfigNoticeBanner } from '../components/ConfigNoticeBanner';
 import { ProtectedRoute } from '../components/ProtectedRoute';
 import { QrScannerPage } from '../pages/admin/QrScannerPage';
 import { EventProvider } from '../context/EventContext';
+import { DEFAULT_EVENT_CONFIG } from '../lib/eventDefaults';
 import { buildRazorpayCheckoutConfig, launchRazorpayPayment } from '../lib/razorpay';
+
+const { mockApiGet, mockApiPost, mockApiState } = vi.hoisted(() => ({
+  mockApiGet: vi.fn(),
+  mockApiPost: vi.fn(),
+  mockApiState: { configError: null as string | null },
+}));
 
 const mockUseAuth = vi.fn();
 vi.mock('../context/AuthContext', () => ({
@@ -14,10 +22,11 @@ vi.mock('../context/AuthContext', () => ({
   useAuth: () => mockUseAuth(),
 }));
 
-const mockApiGet = vi.fn();
-const mockApiPost = vi.fn();
 vi.mock('../lib/api', () => ({
-  API_BASE_URL: 'http://localhost:5000/api',
+  API_BASE_URL: 'https://flavours-musical-night-2026.onrender.com/api',
+  get API_CONFIG_ERROR() {
+    return mockApiState.configError;
+  },
   getAuthToken: () => null,
   setAuthToken: () => {},
   api: {
@@ -29,6 +38,7 @@ vi.mock('../lib/api', () => ({
 
 describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
   beforeEach(() => {
+    mockApiState.configError = null;
     mockApiGet.mockReset();
     mockApiPost.mockReset();
     mockApiGet.mockRejectedValue(new Error('offline in unit test'));
@@ -42,6 +52,10 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
       hasRole: () => false,
       refreshStaff: vi.fn(),
     });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('renders Public HomePage with required branding, price ₹1,549, and CTA', () => {
@@ -230,8 +244,7 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
         currency: 'INR',
         key_id: 'rzp_test_U8gHaOQO3QWUXw',
       })
-      .mockResolvedValueOnce({ verified: true })
-      .mockResolvedValueOnce({ updated: true });
+      .mockResolvedValueOnce({ verified: true });
 
     const onVerified = vi.fn();
     const onFailed = vi.fn();
@@ -286,5 +299,140 @@ describe('UI, Booking Calculations, RBAC & QR Scanner Workflows', () => {
 
     await listeners['payment.failed']({ error: { code: 'BAD_REQUEST_ERROR', description: 'UPI failed' } });
     expect(onFailed).toHaveBeenCalledWith('UPI failed');
+  });
+
+  it('BookingPage Pay ₹1,549 Online creates booking and Razorpay order before opening checkout', async () => {
+    const openMock = vi.fn();
+    window.Razorpay = class {
+      open = openMock;
+      on() {}
+    } as unknown as typeof window.Razorpay;
+
+    mockApiGet.mockResolvedValue({
+      event: {
+        ...DEFAULT_EVENT_CONFIG,
+        id: 'evt_live_001',
+        is_booking_open: true,
+        razorpay_configured: true,
+      },
+    });
+    mockApiPost
+      .mockResolvedValueOnce({
+        booking_reference: 'FMN-0100',
+        public_access_token: 'pub_tok_100',
+      })
+      .mockResolvedValueOnce({
+        order_id: 'order_live_001',
+        amount_paise: 154900,
+        currency: 'INR',
+        key_id: 'rzp_test_U8gHaOQO3QWUXw',
+      });
+
+    render(
+      <MemoryRouter>
+        <EventProvider>
+          <BookingPage />
+        </EventProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Ramesh Rao' } });
+    fireEvent.change(screen.getByLabelText(/Mobile Number/i), { target: { value: '9848012345' } });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: 'ramesh@example.com' } });
+
+    const payBtn = screen.getByRole('button', { name: /Pay ₹1,549 Online/i });
+    fireEvent.click(payBtn);
+
+    await waitFor(() => {
+      expect(openMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(mockApiPost).toHaveBeenNthCalledWith(
+      1,
+      '/bookings',
+      expect.objectContaining({
+        event_id: 'evt_live_001',
+        full_name: 'Ramesh Rao',
+        email: 'ramesh@example.com',
+        payment_method: 'RAZORPAY',
+        quantity: 1,
+      }),
+      { auth: false }
+    );
+    expect(mockApiPost).toHaveBeenNthCalledWith(
+      2,
+      '/payments/razorpay/create-order',
+      {
+        booking_reference: 'FMN-0100',
+        public_access_token: 'pub_tok_100',
+        preferred_method: 'upi',
+      },
+      { auth: false }
+    );
+  });
+
+  it('BookingPage never opens Razorpay checkout if backend order creation fails', async () => {
+    const openMock = vi.fn();
+    window.Razorpay = class {
+      open = openMock;
+      on() {}
+    } as unknown as typeof window.Razorpay;
+
+    mockApiGet.mockResolvedValue({
+      event: {
+        ...DEFAULT_EVENT_CONFIG,
+        id: 'evt_live_001',
+        is_booking_open: true,
+        razorpay_configured: true,
+      },
+    });
+    mockApiPost
+      .mockResolvedValueOnce({
+        booking_reference: 'FMN-0101',
+        public_access_token: 'pub_tok_101',
+      })
+      .mockRejectedValueOnce(new Error('Razorpay order creation failed on server'));
+
+    render(
+      <MemoryRouter>
+        <EventProvider>
+          <BookingPage />
+        </EventProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Sita Devi' } });
+    fireEvent.change(screen.getByLabelText(/Mobile Number/i), { target: { value: '9848099999' } });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: 'sita@example.com' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Pay ₹1,549 Online/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Razorpay order creation failed on server/i)).toBeInTheDocument();
+    });
+    expect(openMock).not.toHaveBeenCalled();
+  });
+
+  it('ConfigNoticeBanner hides dev offline notice in production and surfaces API_CONFIG_ERROR when misconfigured', () => {
+    vi.stubEnv('DEV', false);
+
+    mockApiState.configError = null;
+    const { container, rerender } = render(
+      <EventProvider>
+        <ConfigNoticeBanner />
+      </EventProvider>
+    );
+    expect(container.textContent).toBe('');
+    expect(screen.queryByText(/Backend API Offline/i)).not.toBeInTheDocument();
+
+    mockApiState.configError =
+      'Production build error: VITE_API_URL is not configured. Set VITE_API_URL in Cloudflare Pages Environment Variables and redeploy.';
+    rerender(
+      <EventProvider>
+        <ConfigNoticeBanner />
+      </EventProvider>
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(/Configuration Error:/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(/VITE_API_URL is not configured/i);
   });
 });

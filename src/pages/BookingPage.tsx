@@ -17,7 +17,7 @@ import { Navbar } from '../components/Navbar';
 import { Footer } from '../components/Footer';
 import { ConfigNoticeBanner } from '../components/ConfigNoticeBanner';
 import { useEvent } from '../context/EventContext';
-import { api } from '../lib/api';
+import { API_CONFIG_ERROR, api } from '../lib/api';
 import { calculateTicketTotal, formatEventDate, formatINR } from '../lib/formatters';
 import { launchRazorpayPayment } from '../lib/razorpay';
 
@@ -31,7 +31,7 @@ function generateIdempotencyKey(): string {
 }
 
 export function BookingPage() {
-  const { event, isLiveBackend } = useEvent();
+  const { event, isLiveBackend, error: eventLoadError, refreshEvent } = useEvent();
   const navigate = useNavigate();
 
   const [quantity, setQuantity] = useState<number>(1);
@@ -76,13 +76,8 @@ export function BookingPage() {
     setErrorMsg(null);
     setStatusNote(null);
 
-    if (!isLiveBackend || !event.id) {
-      setErrorMsg('Server is currently unavailable. Please try again shortly.');
-      return;
-    }
-
-    if (!event.is_booking_open) {
-      setErrorMsg('Ticket bookings are currently closed.');
+    if (API_CONFIG_ERROR) {
+      setErrorMsg(API_CONFIG_ERROR);
       return;
     }
 
@@ -111,22 +106,37 @@ export function BookingPage() {
       return;
     }
 
-    if (paymentChoice === 'ONLINE' && event.razorpay_configured === false) {
-      setErrorMsg(
-        'Online payment gateway keys are not configured yet. Please select "Pay at Restaurant" or contact the restaurant.'
-      );
-      return;
-    }
-
     setSubmitting(true);
     try {
+      let activeEvent = event;
+      if (!isLiveBackend || !activeEvent.id) {
+        setStatusNote('Connecting to ticket server...');
+        const fetched = await refreshEvent();
+        if (!fetched?.id) {
+          throw new Error(
+            eventLoadError || 'Unable to reach ticket booking server. Please try again in a moment.'
+          );
+        }
+        activeEvent = fetched;
+      }
+
+      if (!activeEvent.is_booking_open) {
+        throw new Error('Ticket bookings are currently closed.');
+      }
+
+      if (paymentChoice === 'ONLINE' && activeEvent.razorpay_configured === false) {
+        throw new Error(
+          'Online payment gateway keys are not configured yet. Please select "Pay at Restaurant" or contact the restaurant.'
+        );
+      }
+
       const bookingRes = await api.post<{
         booking_reference: string;
         public_access_token: string;
       }>(
         '/bookings',
         {
-          event_id: event.id,
+          event_id: activeEvent.id,
           full_name: trimmedName,
           mobile: mobile.trim(),
           email: trimmedEmail,
@@ -151,8 +161,8 @@ export function BookingPage() {
       await launchRazorpayPayment({
         bookingReference: bookingRes.booking_reference,
         publicAccessToken: bookingRes.public_access_token,
-        restaurantName: event.restaurant_name,
-        eventTitle: event.event_title,
+        restaurantName: activeEvent.restaurant_name,
+        eventTitle: activeEvent.event_title,
         quantity,
         customerName: trimmedName,
         customerMobile: mobile.trim(),
