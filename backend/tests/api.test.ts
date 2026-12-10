@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { Booking } from '../src/models/Booking.js';
@@ -811,6 +811,102 @@ describe('Flavours Musical Night 2026 — Express + MongoDB Integration Tests', 
       expect(blockedOrigin.status).toBe(403);
     } finally {
       env.frontendUrl = prevFrontend;
+    }
+  });
+
+  it('10. Handles Razorpay order creation, gateway 401/network failures cleanly in production, and invalid ObjectIds', async () => {
+    const badEvent = await request(app).post('/api/bookings').send({
+      event_id: 'not-a-valid-object-id',
+      full_name: 'Bad Event Test',
+      mobile: '9848011122',
+      email: 'badevent@example.com',
+      quantity: 1,
+      payment_method: 'RAZORPAY',
+    });
+    expect(badEvent.status).toBe(400);
+
+    const bk = await request(app).post('/api/bookings').send({
+      event_id: eventId,
+      full_name: 'Order Create Guest',
+      mobile: '9848055566',
+      email: 'orderguest@example.com',
+      quantity: 1,
+      payment_method: 'RAZORPAY',
+      idempotency_key: 'rzp-create-order-diag-test',
+    });
+    expect(bk.status).toBe(201);
+    expect(bk.body.total_amount_inr).toBe(1549);
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      // 1) Simulate Razorpay 401 Unauthorized -> returns 502 with clear diagnostic message (not masked 500)
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'BAD_REQUEST_ERROR',
+              description: 'Authentication failed',
+            },
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const authFailRes = await request(app).post('/api/payments/razorpay/create-order').send({
+        booking_reference: bk.body.booking_reference,
+        public_access_token: bk.body.public_access_token,
+        preferred_method: 'upi',
+      });
+      expect(authFailRes.status).toBe(502);
+      expect(authFailRes.body.error).toContain('Razorpay authentication failed');
+
+      // 2) Simulate transient network failure talking to Razorpay -> returns 502 safely
+      fetchSpy.mockRejectedValueOnce(new TypeError('fetch failed'));
+      const netFailRes = await request(app).post('/api/payments/razorpay/create-order').send({
+        booking_reference: bk.body.booking_reference,
+        public_access_token: bk.body.public_access_token,
+        preferred_method: 'upi',
+      });
+      expect(netFailRes.status).toBe(502);
+      expect(netFailRes.body.error).toContain('Unable to connect to Razorpay payment gateway');
+
+      // 3) Simulate successful Razorpay order creation for ₹1,549 = 154900 paise INR
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'order_test_created_001',
+            amount: 154900,
+            currency: 'INR',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const okOrderRes = await request(app).post('/api/payments/razorpay/create-order').send({
+        booking_reference: bk.body.booking_reference,
+        public_access_token: bk.body.public_access_token,
+        preferred_method: 'upi',
+      });
+      expect(okOrderRes.status).toBe(200);
+      expect(okOrderRes.body).toEqual({
+        order_id: 'order_test_created_001',
+        amount_paise: 154900,
+        currency: 'INR',
+        key_id: env.razorpayKeyId,
+      });
+
+      const sentPayload = JSON.parse(String(fetchSpy.mock.calls[2][1]?.body));
+      expect(sentPayload.amount).toBe(154900);
+      expect(sentPayload.currency).toBe('INR');
+      expect(sentPayload.receipt).toBe(bk.body.booking_reference);
+
+      fetchSpy.mockRestore();
+    } finally {
+      consoleErrSpy.mockRestore();
+      process.env.NODE_ENV = prevNodeEnv;
     }
   });
 });

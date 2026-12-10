@@ -71,6 +71,20 @@ function summarizeRazorpayInstrument(entity?: RazorpayPaymentEntity | null): {
   return { subMethod: method, summary: method.toUpperCase() };
 }
 
+function parseRazorpayErrorText(rawText: string): { code?: string; description?: string } {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { code?: string; description?: string; reason?: string };
+    };
+    return {
+      code: parsed?.error?.code,
+      description: parsed?.error?.description || parsed?.error?.reason,
+    };
+  } catch {
+    return { description: rawText.slice(0, 200) || undefined };
+  }
+}
+
 async function fetchRazorpayPaymentDetails(
   paymentId: string
 ): Promise<RazorpayPaymentEntity | null> {
@@ -80,12 +94,33 @@ async function fetchRazorpayPaymentDetails(
 
   const authHeader =
     'Basic ' + Buffer.from(`${env.razorpayKeyId}:${env.razorpayKeySecret}`).toString('base64');
-  const res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
-    headers: { Authorization: authHeader },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    console.error('[Razorpay] Network error verifying payment:', {
+      paymentId,
+      error: (err as Error).message,
+    });
+    throw new HttpError(502, 'Unable to reach Razorpay to verify payment status.', true);
+  }
   if (!res.ok) {
     const body = await res.text();
-    throw new HttpError(502, `Unable to verify payment status with Razorpay: ${body}`);
+    const parsed = parseRazorpayErrorText(body);
+    console.error('[Razorpay] Payment verification failed:', {
+      paymentId,
+      status: res.status,
+      code: parsed.code ?? null,
+      description: parsed.description ?? null,
+    });
+    throw new HttpError(
+      502,
+      `Unable to verify payment status with Razorpay (${parsed.description || `HTTP ${res.status}`}).`,
+      true
+    );
   }
   return (await res.json()) as RazorpayPaymentEntity;
 }
@@ -558,10 +593,14 @@ export async function createRazorpayOrderForBooking(
   preferredMethod?: string | null
 ) {
   if (!env.razorpayKeyId || !env.razorpayKeySecret) {
-    throw new HttpError(503, 'Razorpay is not configured on the server.');
+    console.error('[Razorpay] Order creation aborted: missing Razorpay API credentials.');
+    throw new HttpError(503, 'Razorpay is not configured on the server.', true);
   }
   if (!env.razorpayKeyId.startsWith('rzp_test_') && !env.razorpayAllowLive) {
-    throw new HttpError(403, 'Live Razorpay payments are disabled. Test mode credentials (rzp_test_*) are required.');
+    throw new HttpError(
+      403,
+      'Live Razorpay payments are disabled. Test mode credentials (rzp_test_*) are required.'
+    );
   }
 
   const booking = await Booking.findOne({
@@ -593,6 +632,16 @@ export async function createRazorpayOrderForBooking(
     throw new HttpError(409, 'Online payment window expired. Please create a new booking.');
   }
 
+  const amountPaise = Math.round(Number(booking.totalAmountInr) * 100);
+  if (!Number.isInteger(amountPaise) || amountPaise < 100) {
+    console.error('[Razorpay] Invalid computed order amount:', {
+      bookingReference: booking.bookingReference,
+      totalAmountInr: booking.totalAmountInr,
+      amountPaise,
+    });
+    throw new HttpError(400, 'Invalid booking payment amount.');
+  }
+
   // Refresh 15-minute checkout lock window when initiating payment
   booking.expiresAt = new Date(Date.now() + 15 * 60 * 1000);
   await booking.save();
@@ -601,7 +650,7 @@ export async function createRazorpayOrderForBooking(
   if (existingPayment?.razorpayOrderId && existingPayment.status === 'PENDING') {
     return {
       order_id: existingPayment.razorpayOrderId,
-      amount_paise: booking.totalAmountInr * 100,
+      amount_paise: amountPaise,
       currency: 'INR',
       key_id: env.razorpayKeyId,
     };
@@ -610,30 +659,66 @@ export async function createRazorpayOrderForBooking(
   const authHeader =
     'Basic ' + Buffer.from(`${env.razorpayKeyId}:${env.razorpayKeySecret}`).toString('base64');
 
-  const orderRes = await fetch('https://api.razorpay.com/v1/orders', {
-    method: 'POST',
-    headers: {
-      Authorization: authHeader,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      amount: Math.round(booking.totalAmountInr * 100),
-      currency: 'INR',
-      receipt: booking.bookingReference,
-      payment_capture: 1,
-      notes: {
-        booking_id: booking._id.toString(),
-        booking_reference: booking.bookingReference,
+  let orderRes: Response;
+  try {
+    orderRes = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
+      body: JSON.stringify({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt: booking.bookingReference,
+        payment_capture: 1,
+        notes: {
+          booking_id: booking._id.toString(),
+          booking_reference: booking.bookingReference,
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    const errObj = err as Error;
+    console.error('[Razorpay] Network/timeout error creating order:', {
+      bookingReference: booking.bookingReference,
+      amountPaise,
+      errorName: errObj.name,
+      errorMessage: errObj.message,
+    });
+    throw new HttpError(
+      502,
+      'Unable to connect to Razorpay payment gateway. Please try again in a moment.',
+      true
+    );
+  }
 
   if (!orderRes.ok) {
     const errText = await orderRes.text();
-    throw new HttpError(502, `Razorpay order creation failed: ${errText}`);
+    const parsed = parseRazorpayErrorText(errText);
+    console.error('[Razorpay] Order creation rejected by gateway:', {
+      bookingReference: booking.bookingReference,
+      amountPaise,
+      httpStatus: orderRes.status,
+      razorpayCode: parsed.code ?? null,
+      razorpayDescription: parsed.description ?? null,
+    });
+    const detail =
+      orderRes.status === 401
+        ? 'Razorpay authentication failed. Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in server environment.'
+        : `Razorpay order creation failed (${parsed.description || `HTTP ${orderRes.status}`}).`;
+    throw new HttpError(502, detail, true);
   }
 
-  const order = (await orderRes.json()) as { id: string; amount: number; currency: string };
+  const order = (await orderRes.json()) as { id?: string; amount?: number; currency?: string };
+  if (!order?.id) {
+    console.error('[Razorpay] Gateway returned 200 without order.id:', {
+      bookingReference: booking.bookingReference,
+      amountPaise,
+    });
+    throw new HttpError(502, 'Razorpay returned an invalid order response without order ID.', true);
+  }
 
   if (existingPayment) {
     existingPayment.razorpayOrderId = order.id;
@@ -659,8 +744,8 @@ export async function createRazorpayOrderForBooking(
 
   return {
     order_id: order.id,
-    amount_paise: order.amount,
-    currency: order.currency,
+    amount_paise: order.amount ?? amountPaise,
+    currency: order.currency ?? 'INR',
     key_id: env.razorpayKeyId,
   };
 }

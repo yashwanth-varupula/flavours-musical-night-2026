@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { HttpError } from '../middleware/errorHandler.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { Booking } from '../models/Booking.js';
@@ -72,6 +73,10 @@ export async function createPublicBooking(input: {
     }
   }
 
+  if (!mongoose.isValidObjectId(input.eventId)) {
+    throw new HttpError(400, 'Invalid event identifier.');
+  }
+
   const event = await Event.findById(input.eventId);
   if (!event) {
     throw new HttpError(404, 'Event not found.');
@@ -110,19 +115,39 @@ export async function createPublicBooking(input: {
       }
     }
 
-    // Upsert customer by normalized mobile
-    const customer = await Customer.findOneAndUpdate(
-      { mobileNormalized: mobileNorm },
-      {
-        $set: {
-          fullName: trimmedName,
-          mobile: input.mobile.trim(),
-          email: cleanEmail,
+    // Upsert customer by normalized mobile (retry safely on concurrent first-time insert race)
+    let customer;
+    try {
+      customer = await Customer.findOneAndUpdate(
+        { mobileNormalized: mobileNorm },
+        {
+          $set: {
+            fullName: trimmedName,
+            mobile: input.mobile.trim(),
+            email: cleanEmail,
+          },
+          $setOnInsert: { mobileNormalized: mobileNorm },
         },
-        $setOnInsert: { mobileNormalized: mobileNorm },
-      },
-      { upsert: true, new: true }
-    );
+        { upsert: true, new: true }
+      );
+    } catch (err) {
+      const code = (err as { code?: number }).code;
+      if (code !== 11000) throw err;
+      customer = await Customer.findOneAndUpdate(
+        { mobileNormalized: mobileNorm },
+        {
+          $set: {
+            fullName: trimmedName,
+            mobile: input.mobile.trim(),
+            email: cleanEmail,
+          },
+        },
+        { new: true }
+      );
+    }
+    if (!customer) {
+      throw new HttpError(500, 'Unable to save customer record.');
+    }
 
     // Prevent duplicate active pending reservation on accidental double-submit / page refresh
     const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000);
