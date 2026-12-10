@@ -73,7 +73,9 @@ export function createApp() {
         : env.razorpayAllowLive
           ? 'LIVE'
           : 'BLOCKED_LIVE';
-    const smtpConfigured = Boolean(env.smtpHost && env.smtpUser && env.smtpPass);
+    const smtpConfigured = Boolean(
+      env.brevoApiKey || (env.smtpHost && env.smtpUser && env.smtpPass)
+    );
 
     res.status(dbConnected ? 200 : 503).json({
       ok: dbConnected,
@@ -84,6 +86,7 @@ export function createApp() {
         database: dbConnected ? 'connected' : 'disconnected',
         razorpay_mode: razorpayMode,
         smtp_configured: smtpConfigured,
+        email_transport: env.brevoApiKey ? 'brevo_http_api' : 'smtp',
       },
       timestamp: new Date().toISOString(),
     });

@@ -837,7 +837,7 @@ export async function verifyRazorpayCheckoutSignature(params: {
   });
 
   let emailResult = null;
-  if (!result.alreadyConfirmed && booking.ticketType === 'DIGITAL') {
+  if (booking.ticketType === 'DIGITAL' && (!result.alreadyConfirmed || booking.emailDeliveryStatus !== 'SENT')) {
     emailResult = await deliverTicketsEmailForBooking({
       bookingId: booking._id.toString(),
       forceResend: false,
@@ -1032,7 +1032,7 @@ export async function processRazorpayWebhook(
       gatewayPayload: payload as Record<string, unknown>,
     });
 
-    if (!data.alreadyConfirmed && booking.ticketType === 'DIGITAL') {
+    if (booking.ticketType === 'DIGITAL' && (!data.alreadyConfirmed || booking.emailDeliveryStatus !== 'SENT')) {
       await deliverTicketsEmailForBooking({
         bookingId,
         forceResend: false,

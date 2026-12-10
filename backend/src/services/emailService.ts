@@ -15,6 +15,7 @@ export const TICKET_EMAIL_SUBJECT = 'Your Flavours Musical Night 2026 Tickets â€
 export interface MailPayload {
   from: string;
   to: string;
+  toName?: string;
   subject: string;
   html: string;
   attachments: Array<{
@@ -28,6 +29,7 @@ export type MailSendHandler = (payload: MailPayload) => Promise<{ messageId?: st
 
 let customMailHandler: MailSendHandler | null = null;
 const inFlightDeliveries = new Map<string, Promise<DeliverTicketsEmailResult>>();
+const TRANSIENT_RETRY_DELAYS_MS = [350, 900];
 
 /**
  * Allows automated tests to intercept outbound SMTP calls while still generating
@@ -74,29 +76,235 @@ function formatEventDateText(isoDate: string): string {
   });
 }
 
-async function sendMailViaProvider(payload: MailPayload): Promise<{ messageId?: string }> {
-  if (customMailHandler) {
-    return customMailHandler(payload);
+function parseSenderAddress(rawFrom: string): { name: string; email: string } {
+  const match = rawFrom.trim().match(/^(.+?)\s*<([^<>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].trim().replace(/^["']|["']$/g, '') || 'Flavours Restaurant',
+      email: match[2].trim(),
+    };
   }
-  if (!env.smtpHost || !env.smtpUser || !env.smtpPass) {
-    throw new HttpError(
-      503,
-      'Email delivery provider (SMTP_HOST, SMTP_USER, SMTP_PASS) is not configured on the backend.'
-    );
+  return {
+    name: 'Flavours Restaurant',
+    email: rawFrom.trim() || 'yashwanthvarupula@gmail.com',
+  };
+}
+
+function isConnectionOrPortBlockError(err: unknown): boolean {
+  const errObj = err as { code?: string; message?: string; name?: string };
+  const code = String(errObj?.code ?? '').toUpperCase();
+  const msg = String(errObj?.message ?? '').toLowerCase();
+  const name = String(errObj?.name ?? '').toLowerCase();
+  return (
+    ['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ESOCKET', 'EHOSTUNREACH', 'ENETUNREACH'].includes(code) ||
+    name.includes('timeout') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('econnrefused') ||
+    msg.includes('socket hang up') ||
+    msg.includes('connection closed')
+  );
+}
+
+function isTransientEmailError(err: unknown): boolean {
+  if (err instanceof HttpError) {
+    if ([400, 401, 403, 404].includes(err.statusCode)) return false;
+    if ([429, 502, 504].includes(err.statusCode)) return true;
+    if (err.statusCode === 503 && err.message.includes('not configured')) return false;
   }
 
+  const errObj = err as { code?: string; responseCode?: number; message?: string };
+  const responseCode = Number(errObj?.responseCode ?? 0);
+  if ([535, 550, 551, 552, 553, 554].includes(responseCode)) {
+    return false;
+  }
+  if ([421, 450, 451, 452].includes(responseCode)) {
+    return true;
+  }
+
+  if (isConnectionOrPortBlockError(err)) {
+    return true;
+  }
+
+  const code = String(errObj?.code ?? '').toUpperCase();
+  const msg = String(errObj?.message ?? '').toLowerCase();
+  return (
+    ['EAI_AGAIN', 'ENOTFOUND', 'EPIPE'].includes(code) ||
+    msg.includes('fetch failed') ||
+    msg.includes('temporarily') ||
+    msg.includes('rate limit')
+  );
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function sendMailViaBrevoHttpApi(payload: MailPayload): Promise<{ messageId?: string }> {
+  const sender = parseSenderAddress(payload.from);
+  let res: Response;
+  try {
+    res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'api-key': env.brevoApiKey,
+      },
+      body: JSON.stringify({
+        sender,
+        to: [{ email: payload.to, ...(payload.toName ? { name: payload.toName } : {}) }],
+        subject: payload.subject,
+        htmlContent: payload.html,
+        attachment: payload.attachments.map((att) => ({
+          name: att.filename,
+          content: att.content.toString('base64'),
+        })),
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    const e = err as Error;
+    throw new HttpError(502, `Brevo HTTP API connection error: ${e.message}`);
+  }
+
+  if (!res.ok) {
+    const raw = await res.text().catch(() => '');
+    let apiMessage = `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { message?: string; code?: string };
+      if (parsed?.message) apiMessage = `${parsed.code ? `${parsed.code}: ` : ''}${parsed.message}`;
+    } catch {
+      if (raw) apiMessage = raw.slice(0, 200);
+    }
+    const status = res.status === 401 || res.status === 403 ? 502 : res.status >= 500 || res.status === 429 ? 502 : 400;
+    throw new HttpError(status, `Brevo API rejected email (${apiMessage})`);
+  }
+
+  const data = (await res.json()) as { messageId?: string };
+  return { messageId: data.messageId };
+}
+
+async function sendMailViaSmtpPort(
+  payload: MailPayload,
+  port: number
+): Promise<{ messageId?: string }> {
+  const secure = port === 465 || (port === env.smtpPort && env.smtpSecure);
   const transporter = nodemailer.createTransport({
     host: env.smtpHost,
-    port: env.smtpPort,
-    secure: env.smtpSecure || env.smtpPort === 465,
+    port,
+    secure,
     auth: { user: env.smtpUser, pass: env.smtpPass },
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
-    socketTimeout: 20000,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   });
 
   const info = await transporter.sendMail(payload);
   return { messageId: info.messageId };
+}
+
+async function sendMailViaProvider(
+  payload: MailPayload,
+  bookingReference = 'UNKNOWN'
+): Promise<{ messageId?: string }> {
+  if (customMailHandler) {
+    let lastErr: unknown;
+    const maxAttempts = TRANSIENT_RETRY_DELAYS_MS.length + 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await customMailHandler(payload);
+      } catch (err) {
+        lastErr = err;
+        if (!isTransientEmailError(err) || attempt === maxAttempts) {
+          throw err;
+        }
+        console.warn('[Email] Transient test-mail failure, retrying:', {
+          bookingReference,
+          attempt,
+          error: (err as Error).message,
+        });
+        await waitMs(TRANSIENT_RETRY_DELAYS_MS[attempt - 1]);
+      }
+    }
+    throw lastErr;
+  }
+
+  const hasBrevoApi = Boolean(env.brevoApiKey);
+  const hasSmtp = Boolean(env.smtpHost && env.smtpUser && env.smtpPass);
+
+  if (!hasBrevoApi && !hasSmtp) {
+    throw new HttpError(
+      503,
+      'Email delivery provider is not configured on the backend (set BREVO_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS).',
+      true
+    );
+  }
+
+  let lastError: unknown;
+
+  // 1. Prefer Brevo Transactional Email HTTPS API (port 443, never blocked by Render Free Tier)
+  if (hasBrevoApi) {
+    const maxAttempts = TRANSIENT_RETRY_DELAYS_MS.length + 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await sendMailViaBrevoHttpApi(payload);
+      } catch (err) {
+        lastError = err;
+        console.error('[Email] Brevo HTTP API attempt failed:', {
+          bookingReference,
+          attempt,
+          error: (err as Error).message,
+        });
+        if (!isTransientEmailError(err) || attempt === maxAttempts) {
+          break;
+        }
+        await waitMs(TRANSIENT_RETRY_DELAYS_MS[attempt - 1]);
+      }
+    }
+    if (!hasSmtp) {
+      throw lastError;
+    }
+  }
+
+  // 2. SMTP delivery with automatic port 2525 failover for Brevo when ports 587/465 are blocked
+  if (hasSmtp) {
+    const candidatePorts = [env.smtpPort];
+    if (env.smtpHost.toLowerCase().includes('brevo') && env.smtpPort !== 2525) {
+      candidatePorts.push(2525);
+    }
+
+    for (const port of candidatePorts) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          return await sendMailViaSmtpPort(payload, port);
+        } catch (err) {
+          lastError = err;
+          const errObj = err as { code?: string; responseCode?: number; message?: string };
+          console.error('[Email] SMTP delivery attempt failed:', {
+            bookingReference,
+            host: env.smtpHost,
+            port,
+            attempt,
+            code: errObj?.code ?? null,
+            responseCode: errObj?.responseCode ?? null,
+            message: errObj?.message ?? 'Unknown SMTP error',
+          });
+
+          // If this port is blocked or timed out on connect, immediately fail over to next port (e.g. 2525)
+          if (isConnectionOrPortBlockError(err) && candidatePorts.indexOf(port) < candidatePorts.length - 1) {
+            break;
+          }
+          if (!isTransientEmailError(err) || attempt === 2) {
+            break;
+          }
+          await waitMs(TRANSIENT_RETRY_DELAYS_MS[0]);
+        }
+      }
+    }
+  }
+
+  throw lastError;
 }
 
 export async function deliverTicketsEmailForBooking(params: {
@@ -108,7 +316,7 @@ export async function deliverTicketsEmailForBooking(params: {
   staffId?: string | null;
   userId?: string | null;
 }): Promise<DeliverTicketsEmailResult> {
-  const key = `${params.bookingId}:${params.forceResend ? 'resend' : 'auto'}`;
+  const key = params.bookingId;
   const existing = inFlightDeliveries.get(key);
   if (existing) {
     return existing;
@@ -206,7 +414,11 @@ export async function deliverTicketsEmailForBooking(params: {
         })
       );
 
-      const primaryFrontend = env.frontendUrl.split(',')[0]?.trim() || 'http://localhost:5173';
+      const configuredOrigins = env.frontendUrl
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s && !s.includes('*'));
+      const primaryFrontend = configuredOrigins[0] || 'http://localhost:5173';
       const baseUrl = (params.appOrigin || primaryFrontend).replace(/\/$/, '');
       const eventDateLabel = formatEventDateText(event.eventDate);
       const paymentRef =
@@ -254,13 +466,17 @@ export async function deliverTicketsEmailForBooking(params: {
         </div>
       `;
 
-      const info = await sendMailViaProvider({
-        from: env.emailFrom,
-        to: toEmail,
-        subject: TICKET_EMAIL_SUBJECT,
-        html,
-        attachments,
-      });
+      const info = await sendMailViaProvider(
+        {
+          from: env.emailFrom,
+          to: toEmail,
+          toName: customer.fullName,
+          subject: TICKET_EMAIL_SUBJECT,
+          html,
+          attachments,
+        },
+        booking.bookingReference
+      );
 
       booking.emailDeliveryStatus = 'SENT';
       booking.emailSentAt = now;
@@ -311,8 +527,10 @@ export async function deliverTicketsEmailForBooking(params: {
       });
 
       if (params.throwOnFailure) {
-        if (err instanceof HttpError) throw err;
-        throw new HttpError(502, `Email delivery failed: ${errorMessage}`);
+        if (err instanceof HttpError) {
+          throw new HttpError(err.statusCode, err.message, true);
+        }
+        throw new HttpError(502, `Email delivery failed: ${errorMessage}`, true);
       }
 
       return {

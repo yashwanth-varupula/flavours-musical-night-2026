@@ -909,4 +909,119 @@ describe('Flavours Musical Night 2026 — Express + MongoDB Integration Tests', 
       process.env.NODE_ENV = prevNodeEnv;
     }
   });
+
+  it('11. Automatically retries transient email failures, prevents duplicate sends, and supports Brevo HTTP API v3 over HTTPS', async () => {
+    const bk = await request(app).post('/api/bookings').send({
+      event_id: eventId,
+      full_name: 'Retry Verification Guest',
+      mobile: '9848077788',
+      email: 'retryguest@example.com',
+      quantity: 1,
+      payment_method: 'RAZORPAY',
+      idempotency_key: 'rzp-auto-retry-test',
+    });
+    expect(bk.status).toBe(201);
+
+    const orderId = 'order_auto_retry_1';
+    const payId = 'pay_auto_retry_1';
+    await Payment.findByIdAndUpdate(bk.body.payment_id, { $set: { razorpayOrderId: orderId } });
+    const sig = crypto.createHmac('sha256', env.razorpayKeySecret).update(`${orderId}|${payId}`).digest('hex');
+
+    // A. Simulate transient timeout on attempt 1, then success on automatic retry attempt 2
+    let attempts = 0;
+    const delivered: MailPayload[] = [];
+    setMailSendHandlerForTests(async (payload) => {
+      attempts += 1;
+      if (attempts === 1) {
+        const timeoutErr = Object.assign(new Error('Connection timeout'), { code: 'ETIMEDOUT' });
+        throw timeoutErr;
+      }
+      delivered.push(payload);
+      return { messageId: '<auto-retry-ok@flavours.test>' };
+    });
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const verifyRes = await request(app).post('/api/payments/razorpay/verify').send({
+      booking_reference: bk.body.booking_reference,
+      public_access_token: bk.body.public_access_token,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: payId,
+      razorpay_signature: sig,
+    });
+    warnSpy.mockRestore();
+
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.verified).toBe(true);
+    expect(attempts).toBe(2);
+    expect(delivered).toHaveLength(1);
+    expect(verifyRes.body.email.emailDeliveryStatus).toBe('SENT');
+    expect(verifyRes.body.email.messageId).toBe('<auto-retry-ok@flavours.test>');
+    expect(delivered[0].attachments).toHaveLength(1);
+    expect(delivered[0].attachments[0].content.toString('latin1').startsWith('%PDF-')).toBe(true);
+    expect(delivered[0].html).toContain('Flavours Restaurant');
+    expect(delivered[0].html).toContain('New Year&#39;s Eve Musical Night 2026');
+    expect(delivered[0].html).toContain('31 December 2026');
+    expect(delivered[0].html).toContain('Retry Verification Guest');
+
+    // Replay payment.captured webhook must NOT send duplicate email
+    const whPayload = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: payId,
+            order_id: orderId,
+            amount: 154900,
+            currency: 'INR',
+            method: 'upi',
+          },
+        },
+      },
+    });
+    const whSig = crypto.createHmac('sha256', env.razorpayWebhookSecret).update(whPayload).digest('hex');
+    const whReplay = await request(app)
+      .post('/api/payments/razorpay/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', whSig)
+      .set('x-razorpay-event-id', 'evt_retry_dedup_1')
+      .send(whPayload);
+    expect(whReplay.status).toBe(200);
+    expect(delivered).toHaveLength(1);
+
+    // B. Verify Brevo HTTP API v3 (HTTPS port 443) path when BREVO_API_KEY is configured
+    setMailSendHandlerForTests(null);
+    const prevBrevoKey = env.brevoApiKey;
+    env.brevoApiKey = 'xkeysib-test-key-000';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ messageId: '<brevo-https-001@smtp-relay.mailin.fr>' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    try {
+      const resendRes = await request(app)
+        .post(`/api/bookings/${bk.body.booking_id}/resend-email`)
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({});
+      expect(resendRes.status).toBe(200);
+      expect(resendRes.body.sent).toBe(true);
+      expect(resendRes.body.messageId).toBe('<brevo-https-001@smtp-relay.mailin.fr>');
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
+      const apiBody = JSON.parse(String(init?.body));
+      expect(apiBody.to[0].email).toBe('retryguest@example.com');
+      expect(apiBody.attachment).toHaveLength(1);
+      expect(Buffer.from(apiBody.attachment[0].content, 'base64').toString('latin1').startsWith('%PDF-')).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      env.brevoApiKey = prevBrevoKey;
+      setMailSendHandlerForTests(async (payload) => {
+        sentMailLog.push(payload);
+        return { messageId: `<test-${sentMailLog.length}@flavours.test>` };
+      });
+    }
+  });
 });

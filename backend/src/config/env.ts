@@ -30,6 +30,7 @@ export const env = {
   smtpSecure: process.env.SMTP_SECURE === 'true',
   smtpUser: cleanEnvValue(process.env.SMTP_USER),
   smtpPass: process.env.SMTP_PASS ?? '',
+  brevoApiKey: cleanEnvValue(process.env.BREVO_API_KEY),
   emailFrom: process.env.EMAIL_FROM ?? 'Flavours Restaurant <yashwanthvarupula@gmail.com>',
 };
 
